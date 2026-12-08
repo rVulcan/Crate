@@ -262,6 +262,26 @@ export const spotify = {
     : 'Search and play Spotify inside Crate. Needs Spotify Premium and your own free Spotify developer app.',
   mobile,
   get connect() { return mode ? mode !== 'sdk' : !sdkPossible(); },
+  get mode() { return mode || 'not started'; },
+  // Settings → "Test connection to the Spotify app" (Android): try the direct link now and report exactly what happened.
+  async testRemote() {
+    if (!capacitor) return 'Only available in the Android app.';
+    const lines = [`Current mode: ${mode || 'not started'}${remoteMissing ? ' (direct link given up for this session)' : ''}`];
+    try { const r = await capCall('SpotifyRemote', 'isInstalled'); lines.push(`Spotify app installed: ${r?.installed ? 'yes' : 'no'}`); }
+    catch (e) { lines.push(`Crate's Spotify bridge is missing from this build: ${e?.message || e}`); return lines.join('\n'); }
+    try {
+      await capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK });
+      if (!remoteListening) { capListen('SpotifyRemote', 'playerState', onRemoteState); remoteListening = true; }
+      remoteMissing = false; mode = null;
+      try { localStorage.removeItem('crate.spotify.remoteErr'); } catch {}
+      lines.push('Direct link: CONNECTED. Songs will now play through the Spotify app without opening it.');
+    } catch (e) {
+      const m = String(e?.message || e);
+      try { localStorage.setItem('crate.spotify.remoteErr', m.slice(0, 200)); } catch {}
+      lines.push(`Direct link failed: ${m}`);
+    }
+    return lines.join('\n');
+  },
   ready: () => !!tokenData(),
   getClient: () => localStorage.getItem(K.id) || '',
   setEnded(fn) { onEnded = fn; },

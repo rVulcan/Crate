@@ -950,7 +950,7 @@ function renderServices() {
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
     <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
   <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
-    ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>, then Save and restart Crate.</p>${localStorage.getItem('crate.spotify.remoteErr') ? `<p>Last direct-connection error from the Spotify app: <code>${esc(localStorage.getItem('crate.spotify.remoteErr'))}</code></p>` : ''}` : ''}
+    ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>, then Save and restart Crate.</p>${localStorage.getItem('crate.spotify.remoteErr') ? `<p>Last direct-connection error from the Spotify app: <code>${esc(localStorage.getItem('crate.spotify.remoteErr'))}</code></p>` : ''}<button class="btn alt" id="spTest">Test connection to the Spotify app</button><pre id="spTestOut" class="testout" hidden></pre>` : ''}
     ${spotify.ready() ? `<p>Your playlists and Liked Songs sync into Crate. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
     <label class="check"><input type="checkbox" id="spAuto" ${autoSync() ? 'checked' : ''}> Sync automatically</label>
     <div class="row2"><button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button></div>` : `
@@ -978,6 +978,11 @@ function renderServices() {
   $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id).catch(e => toast(e.message)); });
   $('#spOut')?.addEventListener('click', () => { spotify.logout(); renderServices(); });
   $('#spSync')?.addEventListener('click', () => syncSpotify());
+  $('#spTest')?.addEventListener('click', async e => {
+    const out = $('#spTestOut'); e.target.disabled = true; out.hidden = false; out.textContent = 'Testing… (Spotify may open or ask you to allow Crate)';
+    out.textContent = await spotify.testRemote().catch(err => `Test failed: ${err?.message || err}`);
+    e.target.disabled = false;
+  });
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };

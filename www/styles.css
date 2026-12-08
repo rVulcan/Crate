@@ -247,6 +247,7 @@ main{position:relative;overflow:hidden}
 .check{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--ink)!important;font-weight:500!important}
 .check input{width:18px;height:18px;accent-color:var(--ink)}
 .set input[type=range]{width:100%;accent-color:var(--ink)}
+.testout{white-space:pre-wrap;font:12px/1.5 ui-monospace,Consolas,monospace;background:var(--soft);border-radius:8px;padding:10px;margin:0;overflow-wrap:anywhere;user-select:text}
 .status{font-size:12px;font-weight:600;color:var(--mute)}.status.ok{color:var(--spotify)}
 
 /* ---------- player bar ---------- */
