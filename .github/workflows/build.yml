@@ -10,8 +10,9 @@ on:
 permissions:
   contents: write
 
+# One build at a time per branch: a test build of a branch never cancels a build of main.
 concurrency:
-  group: build-apps
+  group: build-apps-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -280,10 +281,13 @@ jobs:
           name: crate-Android
           path: out/*
 
+  # main: replaces "Crate (latest build)", but only when every platform built, so one failed build never takes
+  # away the working installers. Any other branch (Actions -> Build apps -> Run workflow -> pick the branch):
+  # goes to its own "Preview" pre-release and leaves the main release alone.
   release:
     name: Publish to Releases
     needs: [desktop, windows, android]
-    if: ${{ !cancelled() }}
+    if: ${{ success() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -293,11 +297,23 @@ jobs:
 
       - run: ls -la out
 
-      # Replace the previous release so its date and title always show this build.
+      - name: Release name
+        id: tag
+        env:
+          BR: ${{ github.ref_name }}
+        run: |
+          if [ "$BR" = "main" ]; then
+            echo "tag=latest" >> "$GITHUB_OUTPUT"; echo "label=Crate" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
+          else
+            b=$(printf '%s' "$BR" | tr -c 'A-Za-z0-9._-' '-')
+            echo "tag=preview-$b" >> "$GITHUB_OUTPUT"; echo "label=Crate preview: $b" >> "$GITHUB_OUTPUT"; echo "pre=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Replace the previous release with this tag so its date and title always show this build.
       - name: Remove previous release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release delete latest --cleanup-tag --yes -R ${{ github.repository }} || true
+        run: gh release delete ${{ steps.tag.outputs.tag }} --cleanup-tag --yes -R ${{ github.repository }} || true
 
       - name: Build time
         id: when
@@ -305,10 +321,11 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
+          tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Crate (built ${{ steps.when.outputs.stamp }})
-          make_latest: true
+          name: ${{ steps.tag.outputs.label }} (built ${{ steps.when.outputs.stamp }})
+          prerelease: ${{ steps.tag.outputs.pre }}
+          make_latest: ${{ steps.tag.outputs.pre == 'false' }}
           fail_on_unmatched_files: false
           files: out/*
           body: |
