@@ -57,6 +57,8 @@ async function token() {
   return t.access;
 }
 
+// "Restriction violated" = the Spotify app is already in that state (e.g. pausing something already paused).
+const benign = e => { if (e?.status === 403 && /restriction/i.test(e.message)) return null; throw e; };
 async function api(path, opts = {}) {
   const r = await fetch(path.startsWith('https://') ? path : `https://api.spotify.com/v1${path}`, {
     ...opts, headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json', ...opts.headers },
@@ -412,12 +414,17 @@ export const spotify = {
   pause() {
     snap.paused = true;
     if (mode === 'remote') return capCall('SpotifyRemote', 'pause');
-    return mode === 'sdk' ? sdk?.pause() : api(`/me/player/pause${devQ('?')}`, { method: 'PUT' });
+    return mode === 'sdk' ? sdk?.pause() : api(`/me/player/pause${devQ('?')}`, { method: 'PUT' }).catch(benign);
   },
   resume() {
     snap.paused = false; snap.at = Date.now();
     if (mode === 'remote') return capCall('SpotifyRemote', 'resume');
-    return mode === 'sdk' ? sdk?.resume() : api(`/me/player/play${devQ('?')}`, { method: 'PUT' });
+    if (mode === 'sdk') return sdk?.resume();
+    // Controlling the Spotify app: it may have moved on to something else (or been paused from its own screen),
+    // so ask for *this* song at *this* spot rather than a bare "resume", which Spotify can refuse.
+    if (!current) return api(`/me/player/play${devQ('?')}`, { method: 'PUT' }).catch(benign);
+    playingUri = current.uri; sawOurs = false;
+    return api(`/me/player/play${devQ('?')}`, { method: 'PUT', body: JSON.stringify({ uris: [current.uri], position_ms: Math.max(0, Math.round(snap.position || 0)) }) });
   },
   seek(ms) {
     snap.position = ms; snap.at = Date.now();
