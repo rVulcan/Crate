@@ -5,6 +5,7 @@ import { local } from './providers/local.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
+import { lyrics } from './lyrics.js';
 
 /* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
@@ -617,6 +618,16 @@ function toggleLike(t) {
     saveLiked(); markLiked(t); refreshLibrary();
   }
 }
+// Lyrics panel on Now Playing (over the cover); the choice is remembered.
+let lyricsOn = store.get('crate.lyrics', false);
+lyrics.mount($('#lyr'), ms => { curProvider?.seek(ms); lyrics.update(ms); });
+function setLyrics(on) {
+  lyricsOn = on; store.set('crate.lyrics', on);
+  $('#lyr').hidden = !on; $('#nowLyr').classList.toggle('on', on); $('#nowLyr').setAttribute('aria-pressed', on);
+  if (on && S.cur) { lyrics.reset(); lyrics.show(S.cur); }
+}
+$('#nowLyr').onclick = () => setLyrics(!lyricsOn);
+setLyrics(lyricsOn);
 $('#nowLike').onclick = () => S.cur && S.cur.provider !== 'local' && toggleLike(S.cur);
 $('#nowMore').onclick = e => S.cur && trackMenu(e.currentTarget, S.cur, 'now', -1);
 
@@ -908,6 +919,7 @@ setInterval(() => {
     for (const id of ['#seek', '#bigSeek']) { const el = $(id); el.value = Math.round(p * 1000); el.style.setProperty('--p', `${p * 100}%`); }
   }
   if (!st.paused && st.position > 1500) failStreak = 0;
+  if (lyricsOn && S.view === 'now') lyrics.update(st.position);
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = st.paused ? 'paused' : 'playing';
     // Lets the lock screen / Windows media overlay show a progress bar you can drag.
@@ -930,6 +942,7 @@ function renderNow() {
   $('#miniSub').innerHTML = `${dot(t.provider)}${esc(t.artist)}`;
   $('#miniArt').style.backgroundImage = t.thumb || t.art ? `url("${t.thumb || t.art}")` : '';
   document.title = `${t.title} · Crate`;
+  if (lyricsOn) lyrics.show(t);
   background.fromArt(t.thumb || t.art);
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || P[t.provider].name, artwork: t.art ? [{ src: t.art, sizes: '512x512' }] : [] });
