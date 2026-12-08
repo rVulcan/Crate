@@ -4,17 +4,20 @@ import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
 import { subsonic } from './providers/subsonic.js';
 import { jellyfin } from './providers/jellyfin.js';
+import { plex } from './providers/plex.js';
+import { radio } from './providers/radio.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
 
 /* ================= basics ================= */
-const P = { spotify, youtube, apple, subsonic, jellyfin, local };
-const ORDER = ['spotify', 'subsonic', 'jellyfin', 'youtube', 'apple', 'local'];
+const P = { spotify, youtube, apple, subsonic, jellyfin, plex, radio, local };
+const ORDER = ['spotify', 'subsonic', 'jellyfin', 'plex', 'youtube', 'apple', 'radio', 'local'];
 // Your own servers. Each gets the same Services card: address, username, password, Copy playlists, Disconnect.
 const SERVERS = [
   { p: subsonic, k: 'ss', from: 'your music server', ph: 'http://192.168.1.20:4533' },
   { p: jellyfin, k: 'jf', from: 'Jellyfin', ph: 'http://192.168.1.20:8096' },
+  { p: plex, k: 'px', from: 'Plex', ph: 'http://192.168.1.20:32400', token: true },
 ];
 // Fingerprint of the key every Android build is signed with (needed once in Spotify's developer dashboard).
 const ANDROID_SHA1 = '40:5B:4A:5C:1F:10:F9:61:76:DA:49:9B:D4:4C:90:96:8E:26:F8:7B';
@@ -525,7 +528,7 @@ async function loadPage(p) {
   // No artist pages for this source (YouTube, your files, older saved songs): build one from what's available.
   const name = p.name || '';
   if (p.provider === 'local') return { provider: 'local', name, tracks: local.all().filter(t => t.artist.toLowerCase() === name.toLowerCase()), note: 'Songs from your files' };
-  for (const prov of [p.provider, 'spotify', 'subsonic', 'jellyfin', 'apple']) {   // find the artist on a service that has artist pages
+  for (const prov of [p.provider, 'spotify', 'subsonic', 'jellyfin', 'plex', 'apple']) {   // find the artist on a service that has artist pages
     if (!P[prov]?.artist || !P[prov].ready()) continue;
     const r = await P[prov].searchAll(name).catch(() => null);
     const a = r?.artists?.find(x => x.name.toLowerCase() === name.toLowerCase()) || r?.artists?.[0];
@@ -745,7 +748,7 @@ $('#askClose').onclick = () => $('#askDlg').close();
 /* ================= search: artists, albums and songs ================= */
 function renderChips() {
   const counts = {};
-  for (const x of [...S.results.tracks, ...S.results.albums, ...S.results.artists]) counts[x.provider] = (counts[x.provider] || 0) + 1;
+  for (const x of [...S.results.tracks, ...S.results.albums, ...S.results.artists, ...(S.results.stations || [])]) counts[x.provider] = (counts[x.provider] || 0) + 1;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   $('#chips').innerHTML = !total ? '' :
     `<button class="chip${S.filter === 'all' ? ' on' : ''}" data-f="all">All</button>` +
@@ -760,12 +763,14 @@ function renderResults() {
     return;
   }
   const f = x => S.filter === 'all' || x.provider === S.filter;
-  const tracks = S.results.tracks.filter(f), albums = S.results.albums.filter(f), artists = S.results.artists.filter(f);
-  if (!tracks.length && !albums.length && !artists.length) { el.innerHTML = `<div class="empty">No results for "${esc(S.lastQ)}".</div>`; return; }
+  const tracks = S.results.tracks.filter(f), albums = S.results.albums.filter(f), artists = S.results.artists.filter(f), stations = (S.results.stations || []).filter(f);
+  if (!tracks.length && !albums.length && !artists.length && !stations.length) { el.innerHTML = `<div class="empty">No results for "${esc(S.lastQ)}".</div>`; return; }
   el.innerHTML = `${artists.length ? `<h3 class="sect">Artists</h3><div class="shelf-x">${artists.map(artistCard).join('')}</div>` : ''}
     ${albums.length ? `<h3 class="sect">Albums</h3><div class="shelf-x">${albums.map(albumCard).join('')}</div>` : ''}
-    ${tracks.length ? '<h3 class="sect">Songs</h3><div class="list" id="resTracks"></div>' : ''}`;
+    ${tracks.length ? '<h3 class="sect">Songs</h3><div class="list" id="resTracks"></div>' : ''}
+    ${stations.length ? '<h3 class="sect">Radio stations</h3><div class="list" id="resStations"></div>' : ''}`;
   if (tracks.length) mountList($('#resTracks'), tracks, 'results');
+  if (stations.length) mountList($('#resStations'), stations, 'stations');
 }
 const interleave = arrs => { const out = []; for (let i = 0; arrs.some(a => a[i]); i++) arrs.forEach(a => a[i] && out.push(a[i])); return out; };
 $('#searchForm').onsubmit = async e => {
@@ -781,6 +786,7 @@ $('#searchForm').onsubmit = async e => {
     tracks: interleave(res.map(r => r.tracks || [])),
     albums: interleave(res.map(r => r.albums || [])),
     artists: interleave(res.map(r => r.artists || [])).slice(0, 12),
+    stations: res.flatMap(r => r.stations || []),
   };
   renderChips(); renderResults();
 };
@@ -948,25 +954,35 @@ function syncSpotify({ quiet = false } = {}) {
 }
 
 /* ================= your own servers ================= */
-function serverCard({ p, k, ph }) {
+function serverCard({ p, k, ph, token }) {
   const i = p.info();
+  const login = token ? `
+    <label for="${k}Pass">Plex token (optional: only for servers that need one and you're not signing in)</label>
+    <input type="password" id="${k}Pass" autocomplete="off">` : `
+    <label for="${k}User">Username</label>
+    <input type="text" id="${k}User" spellcheck="false" autocapitalize="off" autocomplete="username">
+    <label for="${k}Pass">Password</label>
+    <input type="password" id="${k}Pass" autocomplete="current-password">`;
   return `<div class="set"><h3>${dot(p.id)}${p.name}</h3>${p.ready() ? '<span class="status ok">Connected</span>' : '<span class="status">Not connected</span>'}<p>${p.blurb}</p>
     ${i ? `<p>Connected to <code>${esc(i.url)}</code> as <b>${esc(i.user)}</b>${i.server ? ` (${esc(i.server)})` : ''}.</p>
     <p>Copy your server's playlists into Crate. Copying again refreshes them.</p>
     <div class="row2"><button class="btn" id="${k}Lists">Copy playlists</button><button class="btn alt" id="${k}Out">Disconnect</button></div>` : `
     <label for="${k}Url">Server address</label>
-    <input type="text" id="${k}Url" placeholder="${ph}" spellcheck="false" autocapitalize="off">
-    <label for="${k}User">Username</label>
-    <input type="text" id="${k}User" spellcheck="false" autocapitalize="off" autocomplete="username">
-    <label for="${k}Pass">Password</label>
-    <input type="password" id="${k}Pass" autocomplete="current-password">
-    <button class="btn" id="${k}In">Connect server</button>`}</div>`;
+    ${p.signIn ? `<div class="row2"><button class="btn" id="${k}Sign">Sign in with ${p.name}</button></div><p>Or connect by address:</p>` : ''}
+    <label for="${k}Url">Server address</label>
+    <input type="text" id="${k}Url" placeholder="${ph}" spellcheck="false" autocapitalize="off">${login}
+    <button class="btn${p.signIn ? ' alt' : ''}" id="${k}In">Connect server</button>`}</div>`;
 }
 function bindServer({ p, k }) {
   $(`#${k}In`)?.addEventListener('click', async e => {
     e.target.disabled = true;
-    try { const srv = await p.connect($(`#${k}Url`).value, $(`#${k}User`).value, $(`#${k}Pass`).value); toast(`${p.name} connected${srv ? ` (${srv})` : ''}`); renderServices(); }
+    try { const srv = await p.connect($(`#${k}Url`).value, $(`#${k}User`)?.value, $(`#${k}Pass`).value); toast(`${p.name} connected${srv ? ` (${srv})` : ''}`); renderServices(); }
     catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $(`#${k}Sign`)?.addEventListener('click', async e => {
+    e.target.disabled = true; e.target.textContent = 'Waiting for Plex…';
+    try { const srv = await p.signIn(); toast(`${p.name} connected${srv ? ` (${srv})` : ''}`); renderServices(); }
+    catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = `Sign in with ${p.name}`; }
   });
   $(`#${k}Lists`)?.addEventListener('click', async e => {
     e.target.disabled = true;
@@ -1008,6 +1024,8 @@ function renderServices() {
     <p>Add this exact Redirect URI to your Spotify app: <code>${esc(redirectUri)}</code></p>
     <button class="btn" id="spIn">Connect Spotify</button>`}</div>
   ${SERVERS.map(serverCard).join('')}
+  <div class="set"><h3>${dot('radio')}Radio</h3><span class="status ${radio.ready() ? 'ok' : ''}">${radio.ready() ? 'On' : 'Off'}</span><p>${radio.blurb}</p>
+    <label class="check"><input type="checkbox" id="radioOn" ${radio.ready() ? 'checked' : ''}> Show radio stations when you search</label></div>
   <div class="set"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
     <label for="ytKey">YouTube Data API v3 key</label>
     <input type="text" id="ytKey" value="${esc(youtube.getKey())}" placeholder="AIza…" spellcheck="false">
@@ -1035,6 +1053,7 @@ function renderServices() {
   });
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
   SERVERS.forEach(bindServer);
+  $('#radioOn')?.addEventListener('change', e => { radio.setOn(e.target.checked); toast(e.target.checked ? 'Radio stations will show in search' : 'Radio stations hidden from search'); renderServices(); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();
