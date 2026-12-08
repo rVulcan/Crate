@@ -149,7 +149,12 @@ async function useRemote() {
     const m = String(e?.message || e);
     if (/not implemented|unavailable|not found/i.test(m)) { remoteMissing = true; return false; }
     if (/not installed|CouldNotFindSpotifyApp/i.test(m)) throw new Error('Install the Spotify app (signed in with Premium) so Crate can play Spotify songs.');
-    if (/UserNotAuthorized|AUTHENTICATION|authoriz/i.test(m)) throw new Error('Spotify blocked Crate. In your Spotify developer app, add the Android package app.crate.player with Crate\'s SHA1 fingerprint (see Settings).');
+    if (/UserNotAuthorized|AUTHENTICATION|authoriz/i.test(m)) {
+      // Not set up in Spotify's dashboard yet: keep playing by remote-controlling the Spotify app instead.
+      remoteMissing = true;
+      window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Spotify needs a one-time setup for Crate (Settings → Spotify). Until then Crate controls the Spotify app.' }));
+      return false;
+    }
     throw new Error(`Couldn't reach the Spotify app: ${m}`);
   }
 }

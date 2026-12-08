@@ -288,13 +288,14 @@ dialog h3{margin:0 0 12px;font-size:18px;overflow:hidden;text-overflow:ellipsis;
 .plchoices:empty{display:none}
 .plnew{display:flex;gap:8px;margin:14px 0 10px}
 dialog>.ghost{width:100%}
-#toast{position:fixed;z-index:30;left:50%;bottom:calc(var(--bar) + 16px);transform:translate(-50%,12px);opacity:0;background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:999px;font-size:13px;transition:.2s;pointer-events:none;max-width:90vw;text-align:center}
+#toast{position:fixed;z-index:30;left:50%;bottom:calc(var(--bar) + 16px);transform:translate(-50%,12px);opacity:0;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:14px;font-size:13px;line-height:1.35;transition:.2s;pointer-events:none;width:max-content;max-width:min(460px,calc(100vw - 32px));text-align:center;box-shadow:0 12px 30px -12px rgba(0,0,0,.5)}
+#toast:has(.undo){pointer-events:auto}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 
 /* ---------- phone ---------- */
 @media (max-width:760px){
   :root{--bar:64px;--top:0px}
-  .app{grid-template-rows:1fr auto auto}
+  .app{grid-template-rows:1fr auto auto;padding-top:env(safe-area-inset-top)}
   .top{display:none}
   .mtabs{display:flex;grid-row:3;justify-content:space-around;border-top:1px solid var(--line);padding:2px 4px calc(2px + env(safe-area-inset-bottom));background:var(--glass)}
   .mtabs .nav{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;padding:6px 2px;flex:1;color:var(--mute)}

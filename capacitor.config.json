@@ -5,9 +5,15 @@
   "server": {
     "hostname": "crate.app",
     "androidScheme": "https",
-    "allowNavigation": ["accounts.spotify.com", "*.spotify.com", "*.scdn.co", "challenges.cloudflare.com"]
+    "allowNavigation": [
+      "accounts.spotify.com",
+      "*.spotify.com",
+      "*.scdn.co",
+      "challenges.cloudflare.com"
+    ]
   },
   "android": {
-    "backgroundColor": "#121214"
+    "backgroundColor": "#121214",
+    "adjustMarginsForEdgeToEdge": "auto"
   }
 }
