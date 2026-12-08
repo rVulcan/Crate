@@ -132,6 +132,7 @@ function markLiked(t) {
 
 /* ================= library data ================= */
 const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
+const srcDot = c => isSpotifyList(c) ? dot('spotify') : c.source === 'subsonic' ? dot('subsonic') : '';
 function visibleTracks(p) {
   const h = S.hidden.tracks[p.id];
   if (!h?.length) return p.tracks;
@@ -211,7 +212,7 @@ function libItemHtml(c, on) {
   const n = c.tracks.length;
   const sub = c.type === 'album'
     ? `${dot(c.provider)}${esc(c.by || '')}`
-    : `${isSpotifyList(c) ? dot('spotify') : ''}${c.builtin ? 'Your likes' : 'Playlist'} · ${n} song${n === 1 ? '' : 's'}`;
+    : `${srcDot(c)}${c.builtin ? 'Your likes' : 'Playlist'} · ${n} song${n === 1 ? '' : 's'}`;
   return `<div class="li${on ? ' on' : ''}" role="option" aria-selected="${on}" tabindex="0" data-sel="${esc(c.id)}">
     <span class="cv">${coverOf(c)}</span><span><b>${esc(c.name)}</b><small>${sub}</small></span>
     <button class="more" data-limore="${esc(c.id)}" aria-label="Options for ${esc(c.name)}">${I.dots}</button></div>`;
@@ -289,7 +290,7 @@ function drawWheel() {
 function captionWheel() {
   const c = W.items[W.center], cap = $('#wcap'); if (!c) return;
   const n = c.tracks.length;
-  cap.innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${isSpotifyList(c) ? dot('spotify') : ''}${n} song${n === 1 ? '' : 's'}`}</small>${W.foot}`;
+  cap.innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${srcDot(c)}${n} song${n === 1 ? '' : 's'}`}</small>${W.foot}`;
 }
 function wheelGo(t, free) {
   if (!W.items.length) return;
@@ -419,7 +420,7 @@ function renderLibMain(anim, from) {
     });
   } else {
     hero = heroHtml({
-      cover: coverOf(c, true), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
+      cover: coverOf(c, true), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.source === 'subsonic' ? `${dot('subsonic')}From your music server` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
       sub: `${c.builtin ? '' : `by ${esc(c.by || 'You')} · `}${count}`,
       buttons: playBtns(`<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn: `<button class="back m" data-libback>${I.back}Playlists</button>`,
@@ -961,7 +962,8 @@ function renderServices() {
     <button class="btn" id="spIn">Connect Spotify</button>`}</div>
   <div class="set"><h3>${dot('subsonic')}Music server</h3>${st(subsonic.ready())}<p>${subsonic.blurb}</p>
     ${subsonic.ready() ? `<p>Connected to <code>${esc(subsonic.info().url)}</code> as <b>${esc(subsonic.info().user)}</b>${subsonic.info().server ? ` (${esc(subsonic.info().server)})` : ''}.</p>
-    <button class="btn alt" id="ssOut">Disconnect</button>` : `
+    <p>Copy your server's playlists into Crate. Copying again refreshes them.</p>
+    <div class="row2"><button class="btn" id="ssLists">Copy playlists</button><button class="btn alt" id="ssOut">Disconnect</button></div>` : `
     <label for="ssUrl">Server address</label>
     <input type="text" id="ssUrl" placeholder="http://192.168.1.20:4533" spellcheck="false" autocapitalize="off">
     <label for="ssUser">Username</label>
@@ -999,6 +1001,22 @@ function renderServices() {
     e.target.disabled = true;
     try { const srv = await subsonic.connect($('#ssUrl').value, $('#ssUser').value, $('#ssPass').value); toast(`Music server connected${srv ? ` (${srv})` : ''}`); renderServices(); }
     catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $('#ssLists')?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    try {
+      const lists = await subsonic.playlists();
+      const fresh = new Map(lists.map(l => [l.id, l]));
+      const next = [];
+      for (const p of S.playlists) {
+        if (p.source !== 'subsonic') next.push(p);
+        else if (fresh.has(p.id)) { next.push(fresh.get(p.id)); fresh.delete(p.id); }
+      }
+      next.push(...fresh.values());
+      S.playlists = next; savePl(); refreshLibrary();
+      toast(lists.length ? `Copied ${lists.length} playlist${lists.length === 1 ? '' : 's'} from your music server` : 'Your music server has no playlists');
+    } catch (err) { toast(err.message); }
+    finally { e.target.disabled = false; }
   });
   $('#ssOut')?.addEventListener('click', () => { subsonic.disconnect(); toast('Music server disconnected'); renderServices(); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };

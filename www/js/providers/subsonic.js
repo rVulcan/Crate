@@ -64,7 +64,7 @@ const toAlbum = a => ({
   provider: 'subsonic', id: String(a.id), title: a.name || a.title, artist: a.artist, artistId: a.artistId ? String(a.artistId) : undefined,
   art: art(a.coverArt, 600), thumb: art(a.coverArt, 200), year: a.year ? String(a.year) : '', count: a.songCount,
 });
-const songs = j => (j.song || []).filter(s => !s.isVideo);
+const songs = j => (j.song || j.entry || []).filter(s => !s.isVideo);   // albums use song, playlists use entry
 
 export const subsonic = {
   id: 'subsonic', name: 'Music server', color: 'var(--subsonic)',
@@ -114,7 +114,7 @@ export const subsonic = {
   // Playlists saved on the server, for a later "sync from server" step like Spotify's.
   async playlists() {
     const ls = (await call('getPlaylists.view')).playlists?.playlist || [];
-    return Promise.all(ls.map(async p => ({ id: String(p.id), name: p.name, tracks: songs((await call('getPlaylist.view', { id: p.id })).playlist || {}).map(toTrack) })));
+    return Promise.all(ls.map(async p => ({ id: 'ss-' + p.id, name: p.name, by: p.owner || 'Music server', source: 'subsonic', tracks: songs((await call('getPlaylist.view', { id: p.id })).playlist || {}).map(toTrack) })));
   },
   play(t) {
     if (!cfg) throw new Error('Connect your music server under Services first');
