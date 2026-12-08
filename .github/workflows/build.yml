@@ -133,11 +133,21 @@ jobs:
 
       - run: ls -la out
 
+      # Replace the previous release so its date and title always show this build.
+      - name: Remove previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete latest --cleanup-tag --yes -R ${{ github.repository }} || true
+
+      - name: Build time
+        id: when
+        run: echo "stamp=$(TZ=America/New_York date '+%b %-d, %-I:%M %p ET')" >> "$GITHUB_OUTPUT"
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           target_commitish: ${{ github.sha }}
-          name: Crate (latest build)
+          name: Crate (built ${{ steps.when.outputs.stamp }})
           make_latest: true
           fail_on_unmatched_files: false
           files: out/*

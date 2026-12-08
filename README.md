@@ -13,7 +13,7 @@ Crate packaged as real apps, with every file inside the app and no website or Gi
 GitHub builds all of them automatically whenever this repo changes, which takes about 10–15 minutes.
 
 1. Open the repo's **Actions** tab to watch the build. A green check means it finished.
-2. Open **Releases → Crate (latest build)** and download the file for your device.
+2. Open **Releases** and pick the newest "Crate (built …)" release and download the file for your device.
 
 To rebuild without changing anything, go to **Actions → Build apps → Run workflow**.
 
