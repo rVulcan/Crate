@@ -1,0 +1,181 @@
+// Spotify: sign in with your own app's Client ID (PKCE, no secret needed).
+// Desktop: plays inside Crate via the Web Playback SDK (Premium).
+// Android: Spotify's SDK doesn't run in mobile browsers, so Crate remote-controls the Spotify app on your phone.
+const K = { id: 'crate.spotify.client', tok: 'crate.spotify.token', ver: 'crate.spotify.verifier' };
+const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative';
+const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+export const redirectUri = location.origin + location.pathname.replace(/index\.html$/, '');
+
+let sdk, deviceId, sdkP, onEnded = () => {}, vol = 0.8;
+let snap = { position: 0, duration: 0, paused: true, at: 0, uri: null };
+let playingUri = null, startedAt = 0, poll;
+
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const tokenData = () => { try { return JSON.parse(localStorage.getItem(K.tok)); } catch { return null; } };
+
+async function tokenRequest(body) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: localStorage.getItem(K.id), ...body }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(`Spotify sign-in: ${j.error_description || j.error}`);
+  const prev = tokenData() || {};
+  localStorage.setItem(K.tok, JSON.stringify({ access: j.access_token, refresh: j.refresh_token || prev.refresh, exp: Date.now() + (j.expires_in - 60) * 1000 }));
+}
+
+async function token() {
+  const t = tokenData();
+  if (!t) throw new Error('Connect Spotify under Services first.');
+  if (Date.now() > t.exp) { await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh }); return tokenData().access; }
+  return t.access;
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(`https://api.spotify.com/v1${path}`, {
+    ...opts, headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json', ...opts.headers },
+  });
+  if (r.status === 204 || r.status === 202) return null;
+  const txt = await r.text();
+  const j = txt ? JSON.parse(txt) : null;
+  if (!r.ok) {
+    if (r.status === 403 && /premium/i.test(txt)) throw new Error('Spotify playback needs a Premium account.');
+    if (r.status === 404 && path.startsWith('/me/player')) throw new Error('No Spotify device found. Open the Spotify app on this phone, play anything for a second, then try again.');
+    throw new Error(`Spotify: ${j?.error?.message || r.status}`);
+  }
+  return j;
+}
+
+function loadSdk() {
+  if (sdkP) return sdkP;
+  sdkP = new Promise((resolve, reject) => {
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      sdk = new Spotify.Player({ name: 'Crate', volume: vol, getOAuthToken: cb => token().then(cb) });
+      sdk.addListener('ready', ({ device_id }) => { deviceId = device_id; resolve(); });
+      sdk.addListener('initialization_error', ({ message }) => reject(new Error(message)));
+      sdk.addListener('authentication_error', ({ message }) => reject(new Error(message)));
+      sdk.addListener('account_error', () => reject(new Error('Spotify playback needs a Premium account.')));
+      sdk.addListener('player_state_changed', s => {
+        if (!s) return;
+        const was = snap;
+        snap = { position: s.position, duration: s.duration, paused: s.paused, at: Date.now(), uri: s.track_window.current_track?.uri };
+        if (playingUri && Date.now() - startedAt > 2500 && s.paused && s.position === 0 && !was.paused) { playingUri = null; onEnded(); }
+      });
+      sdk.connect();
+    };
+    if (window.Spotify) window.onSpotifyWebPlaybackSDKReady();
+    else {
+      const s = document.createElement('script');
+      s.src = 'https://sdk.scdn.co/spotify-player.js';
+      s.onerror = () => reject(new Error('Could not load the Spotify player'));
+      document.head.append(s);
+    }
+    setTimeout(() => reject(new Error('Spotify player timed out. Is this a Premium account?')), 15000);
+  }).catch(e => { sdkP = null; throw e; });
+  return sdkP;
+}
+
+// Android / Connect mode: poll the Spotify app's state.
+function startPoll() {
+  clearInterval(poll);
+  poll = setInterval(async () => {
+    try {
+      const s = await api('/me/player');
+      if (!s?.item) return;
+      const was = snap;
+      snap = { position: s.progress_ms, duration: s.item.duration_ms, paused: !s.is_playing, at: Date.now(), uri: s.item.uri };
+      const finished = s.item.uri !== playingUri || (!s.is_playing && s.progress_ms === 0 && !was.paused);
+      if (playingUri && Date.now() - startedAt > 4000 && finished) { playingUri = null; api('/me/player/pause', { method: 'PUT' }).catch(() => {}); onEnded(); }
+    } catch {}
+  }, 1500);
+}
+
+async function connectDevice() {
+  const { devices } = await api('/me/player/devices');
+  const d = devices.find(x => x.is_active) || devices.find(x => x.type === 'Smartphone') || devices[0];
+  if (!d) throw new Error('No Spotify device found. Open the Spotify app on this phone, play anything for a second, then try again.');
+  return d.id;
+}
+
+export const spotify = {
+  id: 'spotify', name: 'Spotify', color: 'var(--spotify)',
+  blurb: mobile
+    ? 'Search Spotify here; songs play through the Spotify app on this phone (Spotify does not allow in-browser playback on mobile). Needs Premium.'
+    : 'Search and play Spotify inside Crate. Needs Spotify Premium and your own free Spotify developer app.',
+  mobile,
+  ready: () => !!tokenData(),
+  getClient: () => localStorage.getItem(K.id) || '',
+  setEnded(fn) { onEnded = fn; },
+
+  async login(clientId) {
+    localStorage.setItem(K.id, clientId.trim());
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    localStorage.setItem(K.ver, verifier);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+      client_id: clientId.trim(), response_type: 'code', redirect_uri: redirectUri,
+      code_challenge_method: 'S256', code_challenge: challenge, scope: SCOPES,
+    });
+  },
+  // Called on page load: finishes sign-in if we just came back from Spotify.
+  async handleRedirect() {
+    const p = new URLSearchParams(location.search);
+    if (!p.has('code') && !p.has('error')) return false;
+    history.replaceState(null, '', redirectUri);
+    if (p.get('error')) throw new Error(`Spotify sign-in cancelled (${p.get('error')})`);
+    await tokenRequest({ grant_type: 'authorization_code', code: p.get('code'), redirect_uri: redirectUri, code_verifier: localStorage.getItem(K.ver) });
+    localStorage.removeItem(K.ver);
+    return true;
+  },
+  logout() { localStorage.removeItem(K.tok); sdk?.disconnect(); sdk = null; sdkP = null; },
+
+  async search(q) {
+    const j = await api(`/search?type=track&limit=10&q=${encodeURIComponent(q)}`);
+    return j.tracks.items.map(t => ({
+      provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
+      album: t.album.name, art: t.album.images[0]?.url, duration: t.duration_ms,
+    }));
+  },
+  async likes() {
+    const j = await api('/me/tracks?limit=50');
+    return j.items.map(({ track: t }) => ({
+      provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
+      album: t.album.name, art: t.album.images[0]?.url, duration: t.duration_ms,
+    }));
+  },
+
+  // Your Spotify playlists with up to 100 songs each.
+  async playlists() {
+    const j = await api('/me/playlists?limit=50');
+    const out = [];
+    for (const p of j.items.filter(Boolean)) {
+      let items;
+      try { items = (await api(`/playlists/${p.id}/items?limit=100`)).items; }
+      catch { items = (await api(`/playlists/${p.id}/tracks?limit=100`)).items; }
+      const tracks = items.map(x => x.item || x.track).filter(t => t && t.type === 'track' && t.uri).map(t => ({
+        provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
+        album: t.album?.name || '', art: t.album?.images?.[0]?.url, duration: t.duration_ms,
+      }));
+      out.push({ id: `sp-${p.id}`, name: p.name, by: p.owner?.display_name || 'Spotify', tracks });
+    }
+    return out;
+  },
+
+  async play(t) {
+    let dev;
+    if (mobile) { dev = await connectDevice(); startPoll(); }
+    else { await loadSdk(); dev = deviceId; sdk.activateElement?.(); }
+    playingUri = t.uri; startedAt = Date.now();
+    snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
+    await api(`/me/player/play?device_id=${dev}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
+  },
+  pause() { snap.paused = true; return mobile ? api('/me/player/pause', { method: 'PUT' }) : sdk?.pause(); },
+  resume() { snap.paused = false; snap.at = Date.now(); return mobile ? api('/me/player/play', { method: 'PUT' }) : sdk?.resume(); },
+  seek(ms) { snap.position = ms; snap.at = Date.now(); return mobile ? api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' }) : sdk?.seek(ms); },
+  stop() { playingUri = null; clearInterval(poll); if (!snap.paused) this.pause()?.catch?.(() => {}); snap.paused = true; },
+  setVolume(v) { vol = v; if (!mobile) sdk?.setVolume(v); },
+  state() {
+    const pos = snap.paused ? snap.position : snap.position + (Date.now() - snap.at);
+    return { position: Math.min(pos, snap.duration || pos), duration: snap.duration, paused: snap.paused };
+  },
+};

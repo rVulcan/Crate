@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121214">
+<title>Crate</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- Muted, slowly drifting colour field taken from the current album cover -->
+<div class="backdrop" aria-hidden="true">
+  <div class="bgart" id="bgart"></div>
+  <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+  <div class="veil"></div>
+</div>
+
+<div class="app">
+  <header class="top">
+    <div class="brand"><img src="icons/icon.svg" alt=""><span>Crate</span></div>
+    <nav class="tabs" aria-label="Library">
+      <button class="nav" data-view="albums">Albums</button>
+      <button class="nav" data-view="playlists">Playlists</button>
+      <button class="nav" data-view="queue">Queue</button>
+    </nav>
+    <div class="tools">
+      <button class="nav ico" data-view="search" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+      <button class="nav ico" data-view="now" aria-label="Now playing"><svg viewBox="0 0 24 24"><path d="M4 18V8M9 18V4M14 18v-7M19 18v-4"/></svg></button>
+      <button class="nav ico" data-view="services" aria-label="Services and settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    </div>
+  </header>
+
+  <main>
+    <section class="view" id="v-search">
+      <form id="searchForm" class="searchbar" role="search">
+        <input id="q" type="search" placeholder="Search every service" autocomplete="off" enterkeyhint="search">
+      </form>
+      <div id="chips" class="chips"></div>
+      <div id="results" class="grid"></div>
+    </section>
+
+    <section class="view" id="v-now">
+      <div class="now">
+        <div class="stage">
+          <div id="art" class="art blank"></div>
+          <div id="ytHost" class="yt"><div id="yt"></div></div>
+        </div>
+        <div class="nowmeta">
+          <span id="nowSvc" class="svc"></span>
+          <h1 id="nowTitle">Nothing playing</h1>
+          <p id="nowArtist">Pick an album or playlist, or search for something.</p>
+          <div class="bigseek">
+            <input id="bigSeek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+            <div class="times"><span id="bCur">0:00</span><span id="bDur">0:00</span></div>
+          </div>
+          <div class="bigctrls">
+            <button class="ic" data-ctl="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7z"/></svg></button>
+            <button class="ic big" data-ctl="play" aria-label="Play"><svg viewBox="0 0 24 24" class="playIco"><path d="M7 4l13 8-13 8z"/></svg></button>
+            <button class="ic" data-ctl="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z"/></svg></button>
+            <span class="sp"></span>
+            <button class="ic" id="nowLike" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg></button>
+            <button class="ic" id="nowAddPl" aria-label="Add to playlist"><svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h7M18 14v8M14 18h8"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="v-albums">
+      <div class="shelf"><div class="flow" id="flow-albums" tabindex="0" aria-label="Albums"></div><div class="shelfinfo" id="info-albums"></div></div>
+      <div class="list" id="tracks-albums"></div>
+    </section>
+
+    <section class="view" id="v-playlists">
+      <div class="shelf"><div class="flow" id="flow-playlists" tabindex="0" aria-label="Playlists"></div><div class="shelfinfo" id="info-playlists"></div></div>
+      <div class="list" id="tracks-playlists"></div>
+    </section>
+
+    <section class="view" id="v-queue">
+      <header class="vh"><h2>Queue</h2><button class="ghost" id="clearQ">Clear</button></header>
+      <div id="queue" class="list"></div>
+    </section>
+
+    <section class="view" id="v-services">
+      <header class="vh"><h2>Services</h2></header>
+      <div id="services" class="cards"></div>
+    </section>
+  </main>
+
+  <footer class="bar">
+    <input id="seek" class="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+    <div class="barrow">
+      <button class="mini" id="miniOpen" aria-label="Open now playing">
+        <span id="miniArt" class="miniart"></span>
+        <span class="minitext"><b id="miniTitle">Nothing playing</b><small id="miniSub"></small></span>
+      </button>
+      <div class="ctrls">
+        <button id="shuffle" class="ic t" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
+        <button class="ic" data-ctl="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7z"/></svg></button>
+        <button class="ic big" data-ctl="play" aria-label="Play"><svg viewBox="0 0 24 24" class="playIco"><path d="M7 4l13 8-13 8z"/></svg></button>
+        <button class="ic" data-ctl="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z"/></svg></button>
+        <button id="repeat" class="ic t" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+      </div>
+      <div class="time"><span id="tCur">0:00</span> / <span id="tDur">0:00</span>
+        <input id="vol" type="range" min="0" max="100" value="80" aria-label="Volume"></div>
+    </div>
+  </footer>
+
+  <nav class="mtabs" aria-label="Main">
+    <button class="nav" data-view="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Search</button>
+    <button class="nav" data-view="albums"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="3"/></svg>Albums</button>
+    <button class="nav" data-view="playlists"><svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h7"/><circle cx="17" cy="18" r="3"/><path d="M20 18V8"/></svg>Playlists</button>
+    <button class="nav" data-view="queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Queue</button>
+    <button class="nav" data-view="services"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4"/></svg>Services</button>
+  </nav>
+</div>
+
+<dialog id="plDlg" aria-labelledby="plDlgT">
+  <h3 id="plDlgT">Add to playlist</h3>
+  <div id="plChoices" class="plchoices"></div>
+  <form id="plNew" class="plnew"><input id="plName" type="text" placeholder="New playlist name" maxlength="60"><button class="btn" type="submit">Create</button></form>
+  <button class="ghost" id="plClose">Cancel</button>
+</dialog>
+
+<div id="toast" role="status"></div>
+<audio id="audio" preload="auto"></audio>
+<input id="files" type="file" accept="audio/*" multiple hidden>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
