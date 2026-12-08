@@ -147,15 +147,19 @@ async function useRemote() {
     return true;
   } catch (e) {
     const m = String(e?.message || e);
-    if (/not implemented|unavailable|not found/i.test(m)) { remoteMissing = true; return false; }
+    console.warn('Spotify App Remote failed:', m);
     if (/not installed|CouldNotFindSpotifyApp/i.test(m)) throw new Error('Install the Spotify app (signed in with Premium) so Crate can play Spotify songs.');
+    if (/not implemented|UNIMPLEMENTED|plugin is not/i.test(m)) { remoteMissing = true; return false; }
     if (/UserNotAuthorized|AUTHENTICATION|authoriz/i.test(m)) {
       // Not set up in Spotify's dashboard yet: keep playing by remote-controlling the Spotify app instead.
       remoteMissing = true;
       window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Spotify needs a one-time setup for Crate (Settings → Spotify). Until then Crate controls the Spotify app.' }));
       return false;
     }
-    throw new Error(`Couldn't reach the Spotify app: ${m}`);
+    // Anything else: say what Spotify answered, then keep going by remote-controlling the Spotify app.
+    remoteMissing = true;
+    window.dispatchEvent(new CustomEvent('crate:info', { detail: `Spotify app connection failed (${m.slice(0, 120)}). Crate will control the Spotify app instead.` }));
+    return false;
   }
 }
 // Desktop: in-app player failed (no DRM / licence refused) -> control the Spotify app instead, once per session.
@@ -184,11 +188,20 @@ function startPoll() {
 // your phone (or another PC) while the Spotify app here stayed silent until "listen on this device".
 let connectDev = null;
 const devQ = sep => connectDev ? `${sep}device_id=${connectDev}` : '';
-async function connectDevice() {
+async function findDevice() {
   const { devices = [] } = await api('/me/player/devices');
   const usable = devices.filter(x => !x.is_restricted && x.name !== 'Crate');
   const here = usable.filter(x => x.type === (mobile ? 'Smartphone' : 'Computer'));
-  const d = here.find(x => x.is_active) || here[0] || usable.find(x => x.is_active) || usable[0];
+  return here.find(x => x.is_active) || here[0] || usable.find(x => x.is_active) || usable[0];
+}
+async function connectDevice() {
+  let d = await findDevice();
+  if (!d && capacitor) {
+    // Android: open the Spotify app ourselves, then wait for it to show up as a device.
+    window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Opening Spotify… come back to Crate once it opens.' }));
+    await capCall('SpotifyRemote', 'launch').catch(() => {});
+    for (let i = 0; i < 10 && !d; i++) { await new Promise(r => setTimeout(r, 1500)); d = await findDevice().catch(() => null); }
+  }
   if (!d) throw new Error(`No Spotify device found. Open the Spotify app on this ${mobile ? 'phone' : 'computer'}, then try again.`);
   connectDev = d.id;
   return d.id;

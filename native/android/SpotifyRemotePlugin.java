@@ -4,6 +4,7 @@ package app.crate.player;
 // Lets Crate start Spotify in the background and control it, so you never have to open Spotify yourself.
 // Spotify still has to be installed and signed in (Premium), because it is the player underneath.
 
+import android.content.Intent;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -20,6 +21,16 @@ public class SpotifyRemotePlugin extends Plugin {
 
     private static String msg(Throwable t) {
         return t == null ? "Spotify error" : (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+    }
+
+    // Open the Spotify app (used when Crate has to remote-control it and it isn't running yet).
+    @PluginMethod
+    public void launch(PluginCall call) {
+        Intent i = getContext().getPackageManager().getLaunchIntentForPackage("com.spotify.music");
+        if (i == null) { call.reject("Spotify app not installed"); return; }
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(i);
+        call.resolve();
     }
 
     @PluginMethod
