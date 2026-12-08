@@ -6,7 +6,8 @@ el.addEventListener('ended', () => onEnded());
 export const audioEngine = {
   el,
   setEnded(fn) { onEnded = fn; },
-  async play(src) { if (el.src !== src) el.src = src; await el.play(); },
+  // Picking a song always starts it from the top, even if that same song is already loaded.
+  async play(src) { if (el.src !== src) el.src = src; else el.currentTime = 0; await el.play(); },
   pause() { el.pause(); },
   resume() { return el.play(); },
   seek(ms) { el.currentTime = ms / 1000; },
