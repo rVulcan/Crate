@@ -12,7 +12,6 @@ let canvas = null, g = null, active = false, raf = 0, playing = !!demo;
 let analyser = null, stream = null, actx = null, asking = false;
 const data = new Uint8Array(512);
 let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0, lastStyle = '';
-const lvl = { b: 0, m: 0, h: 0 };
 const sparks = [];
 const t0 = performance.now();
 
@@ -79,11 +78,6 @@ function spectrum(t) {
   }
 }
 const avg = (a, z) => { let s = 0; for (let i = a; i < z; i++) s += data[i]; return s / ((z - a) * 255); };
-function levels() {
-  const b = avg(1, 6), m = avg(6, 48), h = avg(48, 160);   // ~45-280 Hz, 280 Hz-2 kHz, 2-7.5 kHz
-  for (const [k, v] of [['b', b], ['m', m], ['h', h]]) lvl[k] += (v - lvl[k]) * (v > lvl[k] ? 0.45 : 0.08);
-  return lvl;
-}
 // smoothed value of the spectrum at position u (0..1 across bins lo..hi)
 const at = (u, lo = 1, hi = 150) => { const x = lo + u * (hi - lo), i = x | 0, f = x - i; return (data[i] * (1 - f) + data[i + 1] * f) / 255; };
 
@@ -110,43 +104,41 @@ function doSparks(Wd, Ht, mn, h, t, fromY = 0.55) {
   }
 }
 
+// Every style splits the sound into four bands and gives each moving part its own:
+// B[0] bass · B[1] low mids · B[2] high mids · B[3] highs (see BANDS).
 const draw = {
-  // drifting glows, flowing ribbons, rising sparks
-  glow(t, Wd, Ht, mn, { b, m, h }) {
+  // three drifting glows (bass, low mids, high mids), three ribbons (low mids, high mids, highs), sparks (highs)
+  glow(t, Wd, Ht, mn, B) {
     clear(); g.globalCompositeOperation = 'lighter';
     for (let i = 0; i < 3; i++) {
-      const a = t * (0.045 + i * 0.018) + i * 2.1;
-      glowAt(Wd * (0.5 + 0.34 * Math.cos(a * 1.3 + i)), Ht * (0.5 + 0.3 * Math.sin(a)), mn * (0.42 + 0.1 * i) * (1 + b * 0.6), cols[i], 0.5 + b * 0.35);
+      const e = B[i], a = t * (0.045 + i * 0.018) + i * 2.1;
+      glowAt(Wd * (0.5 + 0.34 * Math.cos(a * 1.3 + i)), Ht * (0.5 + 0.3 * Math.sin(a)), mn * (0.42 + 0.1 * i) * (1 + e * 0.6), cols[i], 0.4 + e * 0.45);
     }
     g.lineCap = 'round';
     for (let k = 0; k < 3; k++) {
-      const amp = Ht * (0.035 + m * 0.17) * (1 - k * 0.18), base = Ht * (0.56 + k * 0.08);
+      const band = BANDS[k + 1], e = B[k + 1];
+      const amp = Ht * (0.03 + e * 0.17) * (1 - k * 0.15), base = Ht * (0.56 + k * 0.08);
       g.beginPath();
       for (let s = 0; s <= 90; s++) {
         const u = s / 90, x = u * Wd;
         const y = base + Math.sin(u * 6.3 * (1 + k * 0.35) + t * (0.55 + k * 0.22)) * amp
-          + Math.sin(u * 17 - t * 1.2 + k) * amp * 0.3 - at(u, 2, 100) * Ht * 0.09 * (1 - k * 0.25);
+          + Math.sin(u * 17 - t * 1.2 + k) * amp * 0.3 - soft(u, band.lo, band.hi) * band.gain * Ht * 0.08;
         s ? g.lineTo(x, y) : g.moveTo(x, y);
       }
-      g.lineWidth = Math.max(1.5, mn * (0.006 - k * 0.0012)) * (1 + m);
-      g.strokeStyle = rgba(lift(cols[(k + 1) % 3], 1.5), 0.2 + m * 0.35);
+      g.lineWidth = Math.max(1.5, mn * (0.005 - k * 0.0008)) * (1 + e);
+      g.strokeStyle = rgba(lift(cols[(k + 1) % 3], 1.5), 0.18 + e * 0.45);
       g.stroke();
     }
-    doSparks(Wd, Ht, mn, h, t);
+    doSparks(Wd, Ht, mn, B[3], t);
   },
 
-  // rings rippling out from the middle, each one moved by its own part of the sound:
-  // inner = bass, then low mids, high mids, and the outer ring = highs
-  rings(t, Wd, Ht, mn, { b }) {
+  // rings from the middle out: bass, low mids, high mids, highs
+  rings(t, Wd, Ht, mn, B) {
     clear(); g.globalCompositeOperation = 'lighter';
     const cx = Wd * 0.5, cy = Ht * 0.5;
-    RING_BANDS.forEach((band, k) => {
-      const e = avg(band.lo, band.hi) * band.gain;
-      ringLvl[k] += (e - ringLvl[k]) * (e > ringLvl[k] ? 0.5 : 0.1);
-    });
-    glowAt(cx, cy, mn * (0.5 + ringLvl[0] * 0.4), cols[0], 0.3 + ringLvl[0] * 0.45);
+    glowAt(cx, cy, mn * (0.5 + B[0] * 0.4), cols[0], 0.3 + B[0] * 0.45);
     for (let k = 0; k < 4; k++) {
-      const band = RING_BANDS[k], e = Math.min(1.3, ringLvl[k]);
+      const band = BANDS[k], e = Math.min(1.3, B[k]);
       const r0 = mn * (0.15 + k * 0.09) * (1 + e * 0.22), n = 160, rot = t * (0.08 - k * 0.035);
       g.beginPath();
       for (let s = 0; s <= n; s++) {
@@ -161,20 +153,22 @@ const draw = {
       g.strokeStyle = rgba(lift(cols[k % 3], 1.5 + e * 0.5), 0.25 + e * 0.55);
       g.stroke();
     }
-    doSparks(Wd, Ht, mn, ringLvl[3] * 0.5, t, 0.3);
+    doSparks(Wd, Ht, mn, B[3] * 0.5, t, 0.3);
   },
 
-  // soft frequency bars standing on a glassy floor
-  bars(t, Wd, Ht, mn, { b }) {
+  // bars in four colour groups from the middle out (bass, low mids, high mids, highs); floor glow = bass
+  bars(t, Wd, Ht, mn, B) {
     clear(); g.globalCompositeOperation = 'lighter';
-    glowAt(Wd * 0.5, Ht * 0.72, mn * (0.7 + b * 0.3), cols[0], 0.28 + b * 0.25);
-    const n = 48, gap = Wd / n, floor = Ht * 0.7, bw = gap * 0.56;
+    glowAt(Wd * 0.5, Ht * 0.72, mn * (0.6 + B[0] * 0.4), cols[0], 0.22 + B[0] * 0.35);
+    const n = 48, gap = Wd / n, floor = Ht * 0.7, bw = gap * 0.56, half = n / 2;
     for (let i = 0; i < n; i++) {
-      const u = i / (n - 1), sym = Math.abs(u - 0.5) * 2;               // lows in the middle, highs at the edges
-      const v = at(sym, 1, 120), hgt = (0.02 + v * 0.42) * Ht;
-      const x = i * gap + (gap - bw) / 2, c = lift(mix(cols[0], cols[1], sym), 1.45);
+      const d = Math.abs(i + 0.5 - half) / half;                       // 0 at the middle, 1 at the edges
+      const k = Math.min(3, Math.floor(d * 4)), band = BANDS[k], u = d * 4 - k;
+      const v = Math.min(1.2, (soft(u, band.lo, band.hi) * band.gain * 0.7 + B[k] * 0.25) * [1, 0.85, 0.7, 0.55][k]);   // taller in the middle
+      const hgt = (0.02 + v * 0.4) * Ht;
+      const x = i * gap + (gap - bw) / 2, c = lift(cols[k % 3], 1.35 + B[k] * 0.4);
       const gr = g.createLinearGradient(0, floor - hgt, 0, floor);
-      gr.addColorStop(0, rgba(c, 0.15)); gr.addColorStop(1, rgba(c, 0.7));
+      gr.addColorStop(0, rgba(c, 0.12 + B[k] * 0.2)); gr.addColorStop(1, rgba(c, 0.6 + B[k] * 0.25));
       g.fillStyle = gr; roundRect(x, floor - hgt, bw, hgt, bw / 2); g.fill();
       const rf = g.createLinearGradient(0, floor, 0, floor + hgt * 0.5);  // reflection
       rf.addColorStop(0, rgba(c, 0.22)); rf.addColorStop(1, rgba(c, 0));
@@ -182,75 +176,83 @@ const draw = {
     }
   },
 
-  // layered hills that rise and fall with the music under a pulsing sun
-  horizon(t, Wd, Ht, mn, { b, m }) {
+  // sun = bass; hills from the back: highs, high mids, low mids, and the front hill = bass
+  horizon(t, Wd, Ht, mn, B) {
     clear(); g.globalCompositeOperation = 'source-over';
     const sky = g.createLinearGradient(0, 0, 0, Ht);
     sky.addColorStop(0, rgba(mix(bg, cols[0], 0.35), 1)); sky.addColorStop(0.7, rgba(mix(bg, cols[1], 0.6), 1));
     g.fillStyle = sky; g.fillRect(0, 0, Wd, Ht);
     g.globalCompositeOperation = 'lighter';
-    glowAt(Wd * 0.66, Ht * 0.42, mn * (0.32 + b * 0.25), lift(cols[2], 1.4), 0.55 + b * 0.35);
+    glowAt(Wd * 0.66, Ht * 0.42, mn * (0.3 + B[0] * 0.3), lift(cols[2], 1.4), 0.5 + B[0] * 0.4);
     g.globalCompositeOperation = 'source-over';
     for (let k = 0; k < 4; k++) {
-      const base = Ht * (0.55 + k * 0.11), amp = Ht * (0.05 + k * 0.012), shade = 0.75 - k * 0.17;
+      const bi = 3 - k, band = BANDS[bi], e = B[bi];
+      const base = Ht * (0.55 + k * 0.11), amp = Ht * (0.04 + k * 0.012) * (1 + e * 0.5), shade = 0.75 - k * 0.17;
       g.beginPath(); g.moveTo(0, Ht);
       for (let s = 0; s <= 80; s++) {
         const u = s / 80, x = u * Wd;
         const y = base - Math.sin(u * (4 + k) + k * 1.7 + t * 0.05 * (k + 1)) * amp - Math.sin(u * 13 + k * 3) * amp * 0.3
-          - at((u + k * 0.13) % 1, 2 + k * 10, 70 + k * 25) * Ht * (0.12 - k * 0.018);
+          - soft((u + k * 0.13) % 1, band.lo, band.hi) * band.gain * Ht * 0.07 - e * Ht * 0.03;
         g.lineTo(x, y);
       }
       g.lineTo(Wd, Ht); g.closePath();
-      g.fillStyle = rgba(mix(bg, cols[(k + 1) % 3], shade * 0.8), 1);
+      g.fillStyle = rgba(lift(mix(bg, cols[(k + 1) % 3], shade * 0.8), 1 + e * 0.35), 1);
       g.fill();
     }
   },
 
-  // one big shape that breathes and morphs with the sound
-  orb(t, Wd, Ht, mn, { b, m, h }) {
+  // main shape = bass, echoes = low mids and high mids, sparks = highs
+  orb(t, Wd, Ht, mn, B) {
     clear(); g.globalCompositeOperation = 'lighter';
     const cx = Wd * 0.5, cy = Ht * 0.52;
-    for (let e = 2; e >= 0; e--) {                                       // two soft echoes behind the main shape
-      const r0 = mn * (0.24 + e * 0.05) * (1 + b * 0.3), n = 120;
+    for (let e = 2; e >= 0; e--) {
+      const band = BANDS[e], lv = B[e];
+      const r0 = mn * (0.24 + e * 0.06) * (1 + lv * 0.3), n = 120;
       g.beginPath();
       for (let s = 0; s <= n; s++) {
         const u = s / n, a = u * Math.PI * 2 + t * 0.1 * (e % 2 ? -1 : 1);
-        const wob = Math.sin(a * 3 + t * 0.9 + e) * 0.06 + Math.sin(a * 5 - t * 1.3) * 0.035;
+        const wob = Math.sin(a * (3 + e) + t * 0.9 + e) * 0.06 + Math.sin(a * 5 - t * 1.3) * 0.035;
         const sym = u < 0.5 ? u * 2 : (1 - u) * 2;
-        const r = r0 * (1 + wob * (0.6 + m) + soft(sym, 2, 60) * 0.28);
+        const r = r0 * (1 + wob * (0.5 + lv) + soft(sym, band.lo, band.hi) * band.gain * 0.22);
         const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
         s ? g.lineTo(x, y) : g.moveTo(x, y);
       }
       g.closePath();
       const gr = g.createRadialGradient(cx - r0 * 0.3, cy - r0 * 0.35, r0 * 0.1, cx, cy, r0 * 1.3);
-      gr.addColorStop(0, rgba(lift(cols[e % 3], 1.7), e ? 0.16 : 0.75 + b * 0.25));
-      gr.addColorStop(1, rgba(lift(cols[(e + 1) % 3], 1.2), e ? 0.05 : 0.28));
+      gr.addColorStop(0, rgba(lift(cols[e % 3], 1.6 + lv * 0.4), e ? 0.12 + lv * 0.18 : 0.65 + lv * 0.3));
+      gr.addColorStop(1, rgba(lift(cols[(e + 1) % 3], 1.2), e ? 0.04 + lv * 0.06 : 0.25));
       g.fillStyle = gr; g.fill();
     }
-    doSparks(Wd, Ht, mn, h * 0.7, t, 0.2);
+    doSparks(Wd, Ht, mn, B[3] * 0.7, t, 0.2);
   },
 
-  // a slow cloud of particles swirling with the music, leaving soft trails
-  nebula(t, Wd, Ht, mn, { b, m, h }) {
+  // four swarms of particles, one per band: each swarm's size, glow and speed follow its band
+  nebula(t, Wd, Ht, mn, B) {
     if (lastStyle !== 'nebula') { clear(); motes.length = 0; }
     clear(0.1); g.globalCompositeOperation = 'lighter';
-    glowAt(Wd * 0.35, Ht * 0.4, mn * 0.6, cols[0], 0.012 + b * 0.02); glowAt(Wd * 0.7, Ht * 0.65, mn * 0.55, cols[2], 0.01 + b * 0.018);   // trails build up, so keep these faint
-    while (motes.length < 360) motes.push({ x: Math.random() * Wd, y: Math.random() * Ht, c: motes.length % 3, s: 0.5 + Math.random() });
-    const sp = mn * 0.0016 * (0.4 + m * 2.2);
+    glowAt(Wd * 0.35, Ht * 0.4, mn * 0.6, cols[0], 0.012 + B[0] * 0.02); glowAt(Wd * 0.7, Ht * 0.65, mn * 0.55, cols[2], 0.01 + B[2] * 0.018);   // trails build up, so keep these faint
+    while (motes.length < 360) motes.push({ x: Math.random() * Wd, y: Math.random() * Ht, k: motes.length % 4, s: 0.5 + Math.random() });
     for (const p of motes) {
-      const a = Math.sin(p.x / Wd * 3.1 + t * 0.15) * 2.2 + Math.cos(p.y / Ht * 2.7 - t * 0.12) * 2.2 + p.c;
+      const e = B[p.k], sp = mn * 0.0016 * (0.35 + e * 2.2);
+      const a = Math.sin(p.x / Wd * 3.1 + t * 0.15) * 2.2 + Math.cos(p.y / Ht * 2.7 - t * 0.12) * 2.2 + p.k * 0.8;
       p.x += Math.cos(a) * sp * p.s; p.y += Math.sin(a) * sp * p.s;
       if (p.x < 0) p.x += Wd; if (p.x > Wd) p.x -= Wd; if (p.y < 0) p.y += Ht; if (p.y > Ht) p.y -= Ht;
-      g.fillStyle = rgba(lift(cols[p.c], 1.6), 0.05 + b * 0.12);
-      g.beginPath(); g.arc(p.x, p.y, mn * 0.0022 * p.s * (1 + b), 0, Math.PI * 2); g.fill();
+      g.fillStyle = rgba(lift(cols[p.k % 3], 1.5 + (p.k === 3 ? 0.4 : 0)), 0.04 + e * 0.14);
+      g.beginPath(); g.arc(p.x, p.y, mn * 0.0022 * p.s * (1 + e * (p.k ? 0.8 : 1.4)), 0, Math.PI * 2); g.fill();
     }
-    glowAt(Wd * 0.5, Ht * 0.5, mn * (0.5 + b * 0.3), cols[1], 0.008 + b * 0.015);
   },
 };
 const motes = [];
-// Rings: which bins (about 47 Hz each) move which ring, and how much to boost the quieter high bands.
-const RING_BANDS = [{ lo: 1, hi: 5, gain: 1 }, { lo: 5, hi: 20, gain: 1.15 }, { lo: 20, hi: 60, gain: 1.6 }, { lo: 60, hi: 180, gain: 2.6 }];
-const ringLvl = [0, 0, 0, 0];
+// The four bands (bins are about 47 Hz each): bass, low mids, high mids, highs, with extra boost for the quieter highs.
+const BANDS = [{ lo: 1, hi: 5, gain: 1 }, { lo: 5, hi: 20, gain: 1.15 }, { lo: 20, hi: 60, gain: 1.6 }, { lo: 60, hi: 180, gain: 2.6 }];
+const bandLvl = [0, 0, 0, 0];
+function bandLevels() {
+  BANDS.forEach((band, k) => {
+    const e = Math.min(1.4, avg(band.lo, band.hi) * band.gain);
+    bandLvl[k] += (e - bandLvl[k]) * (e > bandLvl[k] ? 0.5 : 0.1);   // quick to rise, slow to fall
+  });
+  return bandLvl;
+}
 function roundRect(x, y, w, h, r) {
   r = Math.min(r, w / 2, h / 2); g.beginPath();
   g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.arcTo(x, y, x + r, y, r); g.closePath();
@@ -262,7 +264,7 @@ function frame(now) {
   if (now - colAt > 250) { colAt = now; readColors(); }
   const t = (now - t0) / 1000;
   spectrum(t);
-  (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), levels());
+  (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), bandLevels());
   lastStyle = style;
 }
 
