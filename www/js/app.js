@@ -28,7 +28,7 @@ const store = {
 const S = {
   results: { tracks: [], albums: [], artists: [] }, filter: 'all', lastQ: '',
   queue: store.get('crate.queue', []).filter(t => t.provider !== 'local'),
-  index: -1, cur: null, shuffle: false, repeat: false,
+  index: -1, cur: null, shuffle: false, repeat: store.get('crate.repeat', false),
   liked: store.get('crate.liked', []),
   playlists: store.get('crate.playlists', []),     // Crate playlists + synced Spotify playlists
   saved: store.get('crate.savedAlbums', []),        // albums saved from album pages
@@ -45,7 +45,21 @@ const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); store.set('crat
 const savePl = () => { store.set('crate.playlists', S.playlists); version++; };
 const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; };
 const saveHidden = () => { store.set('crate.hidden', S.hidden); version++; };
-const saveQ = () => store.set('crate.queue', S.queue.filter(t => t.provider !== 'local'));
+// The queue, where you are in it, and (while shuffled) its own order are kept across restarts.
+// Local files can't be reopened after a restart, so they're left out.
+let unshuffled = null;   // the queue's own order while shuffle is on, put back when shuffle is turned off
+const keepable = t => t.provider !== 'local';
+const saveQ = () => {
+  store.set('crate.queue', S.queue.filter(keepable));
+  const cur = S.queue[S.index];
+  store.set('crate.queue.at', cur && keepable(cur) ? S.queue.slice(0, S.index).filter(keepable).length : -1);
+  store.set('crate.queue.orig', unshuffled ? unshuffled.filter(keepable) : null);
+};
+{
+  const at = store.get('crate.queue.at', -1);
+  if (at >= 0 && at < S.queue.length) { S.index = at; S.cur = S.queue[at]; }
+  unshuffled = store.get('crate.queue.orig', null); S.shuffle = !!unshuffled;
+}
 const isLiked = t => likedKeys.has(key(t));
 
 function toast(msg, undo) {
@@ -56,7 +70,13 @@ function toast(msg, undo) {
   t.classList.add('on');
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 3800);
 }
-window.addEventListener('crate:error', e => { toast(e.detail); next(); });
+// A song that can't play is skipped, but not forever: after 3 failures in a row Crate stops instead of
+// racing through the whole queue (or looping it on repeat).
+let failStreak = 0;
+window.addEventListener('crate:error', e => {
+  if (++failStreak >= 3) { failStreak = 0; setPlayIcon(true); toast(`${e.detail} Stopped: 3 songs in a row wouldn't play.`); return; }
+  toast(e.detail); next();
+});
 window.addEventListener('crate:info', e => toast(e.detail));
 
 /* ================= small html pieces ================= */
@@ -777,15 +797,45 @@ $('#searchForm').onsubmit = async e => {
 };
 
 /* ================= playback ================= */
-let curProvider = null;
+let curProvider = null, playSeq = 0;
+const shuffleArr = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// Shuffle plays the queue in a random order, each song once (it used to pick a random song every time, so songs
+// repeated and Previous didn't go back). The current song stays first and the rest are mixed, so the Queue
+// view shows what's really coming up.
+function shuffleQueue() {
+  unshuffled ||= S.queue.slice();
+  const cur = S.queue[S.index];
+  const rest = S.queue.filter((_, j) => j !== S.index);
+  S.queue = cur ? [cur, ...shuffleArr(rest)] : shuffleArr(rest);
+  S.index = cur ? 0 : -1;
+}
+// Back to the queue's own order: songs added while shuffled go at the end, removed ones stay removed.
+function unshuffleQueue() {
+  if (!unshuffled) return;
+  const cur = S.queue[S.index], left = new Map();
+  S.queue.forEach(t => left.set(key(t), (left.get(key(t)) || 0) + 1));
+  const take = t => { const n = left.get(key(t)); if (!n) return false; left.set(key(t), n - 1); return true; };
+  S.queue = [...unshuffled.filter(take), ...S.queue.filter(take)];
+  unshuffled = null;
+  S.index = cur ? S.queue.indexOf(cur) : -1;
+  if (cur && S.index < 0) S.index = S.queue.findIndex(t => key(t) === key(cur));
+}
+function setShuffle(on) {
+  if (on === S.shuffle) return;
+  S.shuffle = on; $('#shuffle').classList.toggle('on', on);
+  on ? shuffleQueue() : unshuffleQueue();
+  saveQ(); if (S.view === 'queue') renderQueue();
+}
 function playList(list, i, shuffle) {
-  S.queue = list.slice(); saveQ();
+  S.queue = list.slice(); unshuffled = null;
   S.shuffle = !!shuffle; $('#shuffle').classList.toggle('on', S.shuffle);
-  playIndex(shuffle ? Math.floor(Math.random() * list.length) : i);
+  if (shuffle) { S.index = -1; shuffleQueue(); i = 0; }
+  saveQ();
+  playIndex(i);
 }
 async function playIndex(i) {
   if (i < 0 || i >= S.queue.length) return;
-  const t = S.queue[i];
+  const t = S.queue[i], my = ++playSeq;
   if (curProvider && curProvider !== P[t.provider]) curProvider.stop();
   S.index = i; S.cur = t; curProvider = P[t.provider];
   saveQ(); renderNow(); markCurrent();
@@ -794,13 +844,20 @@ async function playIndex(i) {
     curProvider.setVolume?.(S.volume); await curProvider.play(t); curProvider.setVolume?.(S.volume);
     if (t.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
   }
-  catch (err) { toast(err.message || 'Could not play that track'); setPlayIcon(true); }
+  catch (err) {
+    if (my !== playSeq) return;   // you'd already picked another song: its "interrupted" error isn't news
+    toast(err.message || 'Could not play that track'); setPlayIcon(true);
+  }
 }
 function next(auto) {
   if (!S.queue.length) return;
   if (auto && S.repeat === 'one') return playIndex(S.index);
-  let i = S.shuffle ? Math.floor(Math.random() * S.queue.length) : S.index + 1;
-  if (i >= S.queue.length) { if (S.repeat) i = 0; else { setPlayIcon(true); return; } }
+  let i = S.index + 1;
+  if (i >= S.queue.length) {
+    if (!S.repeat) { setPlayIcon(true); return; }
+    if (S.shuffle) { S.index = -1; shuffleQueue(); }   // repeat + shuffle: a fresh order each time round
+    i = 0;
+  }
   playIndex(i);
 }
 function prev() {
@@ -816,14 +873,15 @@ function togglePlay() {
   Promise.resolve(st.paused ? curProvider.resume() : curProvider.pause()).catch(e => toast(e.message));
 }
 $$('[data-ctl]').forEach(b => b.onclick = () => ({ play: togglePlay, next: () => next(), prev })[b.dataset.ctl]());
-$('#shuffle').onclick = () => { S.shuffle = !S.shuffle; $('#shuffle').classList.toggle('on', S.shuffle); };
+$('#shuffle').onclick = () => setShuffle(!S.shuffle);
+const showRepeat = () => { $('#repeat').classList.toggle('on', !!S.repeat); $('#repeat').setAttribute('aria-label', `Repeat: ${S.repeat || 'off'}`); };
 $('#repeat').onclick = () => {
   S.repeat = S.repeat === false ? 'all' : S.repeat === 'all' ? 'one' : false;
-  $('#repeat').classList.toggle('on', !!S.repeat);
-  $('#repeat').setAttribute('aria-label', `Repeat: ${S.repeat || 'off'}`);
+  store.set('crate.repeat', S.repeat); showRepeat();
   toast(`Repeat ${S.repeat || 'off'}`);
 };
-$('#clearQ').onclick = () => { S.queue = S.cur ? [S.cur] : []; S.index = S.cur ? 0 : -1; saveQ(); renderQueue(); };
+$('#shuffle').classList.toggle('on', S.shuffle); showRepeat();
+$('#clearQ').onclick = () => { S.queue = S.cur ? [S.cur] : []; S.index = S.cur ? 0 : -1; unshuffled = S.shuffle ? S.queue.slice() : null; saveQ(); renderQueue(); };
 $('#vol').value = S.volume * 100;
 $('#vol').oninput = e => { S.volume = e.target.value / 100; store.set('crate.volume', S.volume); curProvider?.setVolume?.(S.volume); };
 let seeking = false;
@@ -849,7 +907,12 @@ setInterval(() => {
     const p = dur ? st.position / dur : 0;
     for (const id of ['#seek', '#bigSeek']) { const el = $(id); el.value = Math.round(p * 1000); el.style.setProperty('--p', `${p * 100}%`); }
   }
-  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = st.paused ? 'paused' : 'playing';
+  if (!st.paused && st.position > 1500) failStreak = 0;
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = st.paused ? 'paused' : 'playing';
+    // Lets the lock screen / Windows media overlay show a progress bar you can drag.
+    if (dur > 0) try { navigator.mediaSession.setPositionState({ duration: dur / 1000, position: Math.min(st.position, dur) / 1000, playbackRate: 1 }); } catch {}
+  }
 }, 500);
 
 function renderNow() {
@@ -881,12 +944,24 @@ if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
   ms.setActionHandler('play', togglePlay); ms.setActionHandler('pause', togglePlay);
   ms.setActionHandler('nexttrack', () => next()); ms.setActionHandler('previoustrack', prev);
+  const jump = d => { const st = curProvider?.state(); if (st?.duration) curProvider.seek(Math.max(0, Math.min(st.duration - 1000, st.position + d))); };
+  for (const [a, fn] of [['seekto', e => curProvider?.seek(e.seekTime * 1000)], ['seekbackward', e => jump(-(e.seekOffset || 10) * 1000)],
+    ['seekforward', e => jump((e.seekOffset || 10) * 1000)], ['stop', () => curProvider?.pause()]]) {
+    try { ms.setActionHandler(a, fn); } catch {}   // older WebViews don't know every action
+  }
 }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { back(); return; }
   if (e.target.matches('input') || [...$$('dialog')].some(d => d.open)) return;
   if (e.code === 'Space' && !e.target.closest('button,[tabindex]')) { e.preventDefault(); togglePlay(); }
   if (e.key === '/') { e.preventDefault(); show('search'); }
+  // ← → jump 10 seconds; Shift+← → previous / next song.
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.altKey && !e.metaKey && curProvider && !e.target.closest('.wheel,.liblist')) {
+    e.preventDefault();
+    const fwd = e.key === 'ArrowRight';
+    if (e.shiftKey) return fwd ? next() : prev();
+    const st = curProvider.state(); if (st.duration) curProvider.seek(Math.max(0, Math.min(st.duration - 1000, st.position + (fwd ? 10000 : -10000))));
+  }
 });
 function renderQueue() {
   mountList($('#queue'), S.queue, 'queue', '<div class="empty">The queue is empty. Play an album or playlist, or use a song\'s ⋯ menu.</div>');
@@ -1032,6 +1107,7 @@ if (window.Capacitor?.isNativePlatform?.()) {
   capListen('App', 'backButton', () => { if (!back()) capCall('App', 'minimizeApp').catch(() => {}); });
 }
 renderResults(); setPlayIcon(true);
+if (S.cur) { renderNow(); }   // the song you were on last time; Play starts it again
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
 // On the Flip's front screen Crate opens straight to a compact Now Playing; unfolding returns to where you were.
