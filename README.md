@@ -27,6 +27,7 @@ To rebuild without changing anything, go to **Actions → Build apps → Run wor
 - **Apple previews and local files** work exactly as before, including offline for local files.
 - **YouTube** works, though some videos refuse to play inside apps. Crate shows a message and skips them.
 - **Spotify** search works in the app, and songs play through the **Spotify app** on the same device, with Crate as the remote. Spotify's in-page player needs DRM that app frameworks don't include. Keep Spotify open in the background (Premium is required).
+- **Spotify playlists sync automatically.** Every playlist in your Spotify library, at full length, plus your Liked Songs. Crate syncs when it opens, when you switch back to it, and every 15 minutes, or right away with **Sync Spotify** on the Playlists tab. Changes made in Spotify (added, removed or reordered songs, renamed or deleted playlists) show up in Crate. Sync is one-way: synced playlists are read-only in Crate, so build mixed playlists as Crate playlists.
 
 ### Spotify setup for the apps
 Each app has its own return address. Open **Services** in the app; the Spotify card shows the exact address to add in your Spotify developer dashboard under **Redirect URIs**:

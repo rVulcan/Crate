@@ -62,7 +62,8 @@ const isLiked = t => S.liked.some(l => key(l) === key(t));
 const bg = url => url ? `background-image:url('${esc(url)}')` : '';
 
 function acts(t, ctx) {
-  const removable = ctx === 'queue' || (ctx.startsWith('pl:') && ctx !== 'pl:liked');
+  const pl = ctx.startsWith('pl:') ? S.playlists.find(p => p.id === ctx.slice(3)) : null;
+  const removable = ctx === 'queue' || (pl && !isSpotifyList(pl));
   return `<span class="acts">
     ${removable ? `<button data-act="remove" aria-label="Remove">${I.cross}</button>` : `<button data-act="add" aria-label="Add to queue">${I.plus}</button>`}
     ${t.provider !== 'local' ? `<button data-act="pl" aria-label="Add to playlist">${I.pl}</button>
@@ -142,8 +143,9 @@ let dlgTrack = null;
 function openPlDialog(t) {
   dlgTrack = t;
   $('#plDlgT').textContent = t ? `Add "${t.title}" to…` : 'New playlist';
-  $('#plChoices').innerHTML = !t ? '' : S.playlists.length
-    ? S.playlists.map((p, i) => `<button data-i="${i}"><span class="mosaic sm">${mosaic(p)}</span><span><b>${esc(p.name)}</b><small>${p.tracks.length} songs</small></span></button>`).join('')
+  const own = S.playlists.map((p, i) => [p, i]).filter(([p]) => !isSpotifyList(p));
+  $('#plChoices').innerHTML = !t ? '' : own.length
+    ? own.map(([p, i]) => `<button data-i="${i}"><span class="mosaic sm">${mosaic(p)}</span><span><b>${esc(p.name)}</b><small>${p.tracks.length} songs</small></span></button>`).join('')
     : '<p class="muted">No playlists yet. Name one below.</p>';
   $('#plName').value = '';
   $('#plDlg').showModal();
@@ -219,17 +221,17 @@ function renderFocus(kind) {
   $(`#info-${kind}`).innerHTML = `
     <div class="kind">${kind === 'albums' ? 'Album' : 'Playlist'}</div>
     <h1>${esc(c.name)}</h1>
-    <p class="by">${kind === 'albums' ? esc(c.by) : `by ${esc(c.by)}`} · ${c.tracks.length} song${c.tracks.length === 1 ? '' : 's'}${mins ? ` · ${mins} min` : ''}</p>
+    <p class="by">${kind === 'albums' ? esc(c.by) : isSpotifyList(c) ? `${dot('spotify')} From Spotify · by ${esc(c.by)}` : `by ${esc(c.by)}`} · ${c.tracks.length} song${c.tracks.length === 1 ? '' : 's'}${mins ? ` · ${mins} min` : ''}</p>
     <div class="shelfbtns">
       <button class="btn" data-sh="play" ${c.tracks.length ? '' : 'disabled'}>${I.play}Play</button>
       <button class="btn alt" data-sh="shuffle" ${c.tracks.length ? '' : 'disabled'}>Shuffle</button>
-      ${kind === 'playlists' && !c.builtin ? '<button class="ghost" data-sh="delete">Delete</button>' : ''}
+      ${kind === 'playlists' && !c.builtin && !isSpotifyList(c) ? '<button class="ghost" data-sh="delete">Delete</button>' : ''}
       ${kind === 'playlists' ? '<button class="ghost" data-sh="new">New playlist</button>' : ''}
-      ${kind === 'playlists' && spotify.ready() ? '<button class="ghost" data-sh="import">Import from Spotify</button>' : ''}
+      ${kind === 'playlists' && spotify.ready() ? `<button class="ghost" data-sh="sync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync Spotify'}</button>` : ''}
     </div>
-    <p class="hint">Scroll, drag or use ← → to flip through · Enter plays</p>`;
+    <p class="hint">${kind === 'playlists' && spotify.ready() ? `Spotify synced ${ago(store.get('crate.spotify.lastSync', 0))} · ` : ''}Scroll, drag or use ← → to flip through · Enter plays</p>`;
   $(`#tracks-${kind}`).innerHTML = c.tracks.length ? c.tracks.map((t, i) => row(t, i, ctx)).join('')
-    : `<div class="empty">${c.builtin ? 'Tap the heart on any song to keep it here.' : 'Empty playlist. Add songs from search with the playlist button.'}</div>`;
+    : `<div class="empty">${c.builtin ? 'Tap the heart on any song to keep it here.' : isSpotifyList(c) ? 'This Spotify playlist is empty, or has only podcasts or local files.' : 'Empty playlist. Add songs from search with the playlist button.'}</div>`;
 }
 
 for (const kind of ['albums', 'playlists']) {
@@ -263,18 +265,66 @@ for (const kind of ['albums', 'playlists']) {
       if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; return; }
       S.playlists = S.playlists.filter(p => p.id !== c.id); savePl(); S.focus.playlists = Math.max(0, S.focus.playlists - 1); renderShelf('playlists');
     }
-    if (b.dataset.sh === 'import') {
-      b.textContent = 'Importing…'; b.disabled = true;
-      try {
-        const [lists, liked] = await Promise.all([spotify.playlists(), spotify.likes().catch(() => [])]);
-        for (const l of lists) { const ex = S.playlists.find(p => p.id === l.id); if (ex) Object.assign(ex, l); else S.playlists.push(l); }
-        const have = new Set(S.liked.map(key)); S.liked.push(...liked.filter(t => !have.has(key(t))));
-        store.set('crate.liked', S.liked); savePl(); renderShelf('playlists'); toast(`Imported ${lists.length} Spotify playlists`);
-      } catch (err) { toast(err.message); renderFocus('playlists'); }
-    }
+    if (b.dataset.sh === 'sync') syncSpotify();
   });
 }
 addEventListener('resize', () => { if (S.view === 'albums' || S.view === 'playlists') layoutFlow(S.view); });
+
+/* ================= Spotify sync =================
+   One-way: Spotify -> Crate. Runs on open, when the app comes back to the front, and every 15 minutes.
+   Synced playlists mirror Spotify exactly (adds, removals, renames, deletions); unchanged ones are skipped
+   using Spotify's snapshot ids. New Spotify likes are added to Crate's Liked songs. */
+const SYNC_EVERY = 15 * 60 * 1000;
+let syncing = null;
+const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
+const ago = t => { if (!t) return 'never'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+const maybeSync = () => { if (spotify.ready() && !syncing && Date.now() - store.get('crate.spotify.lastSync', 0) > SYNC_EVERY) syncSpotify({ quiet: true }); };
+
+function syncSpotify({ quiet = false } = {}) {
+  if (!spotify.ready()) return Promise.resolve();
+  if (syncing) return syncing;
+  syncing = (async () => {
+    refreshSyncUi();
+    const known = Object.fromEntries(S.playlists.filter(isSpotifyList).map(p => [p.id, p]));
+    try {
+      const [{ lists, skipped }, liked] = await Promise.all([spotify.playlists(known), spotify.likes().catch(() => null)]);
+      const fresh = new Map(lists.map(l => [l.id, l]));
+      const changed = lists.filter(l => !known[l.id] || known[l.id].snapshot !== l.snapshot).length;
+      const removed = Object.keys(known).filter(id => !fresh.has(id)).length;
+      // Keep Crate's own playlists and the order you see; replace synced ones in place, drop deleted, add new at the end.
+      const next = [];
+      for (const p of S.playlists) {
+        if (!isSpotifyList(p)) next.push(p);
+        else if (fresh.has(p.id)) { next.push(fresh.get(p.id)); fresh.delete(p.id); }
+      }
+      next.push(...fresh.values());
+      S.playlists = next; savePl();
+      let newLikes = 0;
+      if (liked) {
+        const have = new Set(S.liked.map(key));
+        const add = liked.filter(t => !have.has(key(t)));
+        newLikes = add.length; S.liked.unshift(...add); store.set('crate.liked', S.liked);
+      }
+      store.set('crate.spotify.lastSync', Date.now());
+      const parts = [];
+      if (changed) parts.push(`${changed} playlist${changed === 1 ? '' : 's'} updated`);
+      if (removed) parts.push(`${removed} removed`);
+      if (newLikes) parts.push(`${newLikes} new liked song${newLikes === 1 ? '' : 's'}`);
+      if (skipped.length) parts.push(`couldn't read ${skipped.length}: ${skipped.slice(0, 2).join(', ')}${skipped.length > 2 ? '…' : ''}`);
+      if (parts.length || !quiet) toast(parts.length ? `Spotify sync: ${parts.join(', ')}` : 'Spotify is up to date');
+      if (parts.length && (S.view === 'playlists' || S.view === 'albums')) renderShelf(S.view);
+    } catch (err) {
+      if (!quiet) toast(err.message);
+    } finally {
+      syncing = null; refreshSyncUi();
+    }
+  })();
+  return syncing;
+}
+function refreshSyncUi() {
+  if (S.view === 'playlists') renderFocus('playlists');
+  if (S.view === 'services') renderServices();
+}
 
 /* ================= search ================= */
 function renderChips() {
@@ -458,7 +508,8 @@ function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
   $('#services').innerHTML = `
   <div class="card"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
-    ${spotify.ready() ? '<p>Import your playlists from the Playlists tab.</p><button class="btn alt" id="spOut">Disconnect</button>' : `
+    ${spotify.ready() ? `<p>Your Spotify playlists and Liked Songs sync into Crate automatically. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
+    <button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button>` : `
     <label for="spId">Client ID from developer.spotify.com/dashboard</label>
     <input type="text" id="spId" value="${esc(spotify.getClient())}" placeholder="32-character Client ID" spellcheck="false">
     <p>Add this exact Redirect URI to your Spotify app: <code>${esc(redirectUri)}</code></p>
@@ -473,6 +524,7 @@ function renderServices() {
     <button class="btn" id="addFiles">Add music files</button></div>`;
   $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id); });
   $('#spOut')?.addEventListener('click', () => { spotify.logout(); renderServices(); });
+  $('#spSync')?.addEventListener('click', () => syncSpotify());
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();
@@ -483,7 +535,12 @@ addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { local.add(e.dataTransfer.files); toast(`${local.count()} local files ready`); showLocal(); } });
 
 /* ================= start ================= */
-spotify.handleRedirect().then(ok => { if (ok) { toast('Spotify connected'); show('services'); } }).catch(e => { toast(e.message); show('services'); });
+spotify.handleRedirect().then(ok => {
+  if (ok) { toast('Spotify connected. Syncing your playlists…'); show('playlists'); syncSpotify(); }
+  else maybeSync();
+}).catch(e => { toast(e.message); show('services'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeSync(); });
+setInterval(maybeSync, 5 * 60 * 1000);
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));

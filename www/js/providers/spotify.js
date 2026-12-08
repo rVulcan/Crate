@@ -36,7 +36,7 @@ async function token() {
 }
 
 async function api(path, opts = {}) {
-  const r = await fetch(`https://api.spotify.com/v1${path}`, {
+  const r = await fetch(path.startsWith('https://') ? path : `https://api.spotify.com/v1${path}`, {
     ...opts, headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json', ...opts.headers },
   });
   if (r.status === 204 || r.status === 202) return null;
@@ -101,6 +101,15 @@ async function connectDevice() {
   return d.id;
 }
 
+// Spotify track -> Crate track (null for podcasts, local files and removed songs).
+function toTrack(t) {
+  if (!t || t.type !== 'track' || !t.uri || t.is_local) return null;
+  return {
+    provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
+    album: t.album?.name || '', art: t.album?.images?.[0]?.url, duration: t.duration_ms,
+  };
+}
+
 export const spotify = {
   id: 'spotify', name: 'Spotify', color: 'var(--spotify)',
   blurb: connect
@@ -135,34 +144,42 @@ export const spotify = {
 
   async search(q) {
     const j = await api(`/search?type=track&limit=10&q=${encodeURIComponent(q)}`);
-    return j.tracks.items.map(t => ({
-      provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
-      album: t.album.name, art: t.album.images[0]?.url, duration: t.duration_ms,
-    }));
+    return j.tracks.items.map(toTrack).filter(Boolean);
   },
-  async likes() {
-    const j = await api('/me/tracks?limit=50');
-    return j.items.map(({ track: t }) => ({
-      provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
-      album: t.album.name, art: t.album.images[0]?.url, duration: t.duration_ms,
-    }));
-  },
-
-  // Your Spotify playlists with up to 100 songs each.
-  async playlists() {
-    const j = await api('/me/playlists?limit=50');
+  // Every page of a Spotify list, following "next" links, up to `max` items.
+  async pages(path, max = 2000) {
     const out = [];
-    for (const p of j.items.filter(Boolean)) {
-      let items;
-      try { items = (await api(`/playlists/${p.id}/items?limit=100`)).items; }
-      catch { items = (await api(`/playlists/${p.id}/tracks?limit=100`)).items; }
-      const tracks = items.map(x => x.item || x.track).filter(t => t && t.type === 'track' && t.uri).map(t => ({
-        provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: t.artists.map(a => a.name).join(', '),
-        album: t.album?.name || '', art: t.album?.images?.[0]?.url, duration: t.duration_ms,
-      }));
-      out.push({ id: `sp-${p.id}`, name: p.name, by: p.owner?.display_name || 'Spotify', tracks });
+    let url = path;
+    while (url && out.length < max) {
+      const j = await api(url);
+      out.push(...(j?.items || []));
+      url = j?.next || null;
     }
     return out;
+  },
+  // All your Liked Songs (newest first).
+  async likes() {
+    const items = await this.pages('/me/tracks?limit=50');
+    return items.map(x => toTrack(x.track)).filter(Boolean);
+  },
+
+  // All your playlists with every song. `known` maps playlist id -> {snapshot, tracks} from the last sync;
+  // playlists whose snapshot hasn't changed are reused instead of downloaded again.
+  async playlists(known = {}) {
+    const metas = (await this.pages('/me/playlists?limit=50')).filter(Boolean);
+    const lists = [], skipped = [];
+    for (const p of metas) {
+      const id = `sp-${p.id}`;
+      const base = { id, name: p.name, by: p.owner?.display_name || 'Spotify', source: 'spotify', snapshot: p.snapshot_id };
+      if (known[id] && known[id].snapshot === p.snapshot_id) { lists.push({ ...base, tracks: known[id].tracks }); continue; }
+      try {
+        let items;
+        try { items = await this.pages(`/playlists/${p.id}/items?limit=100`); }
+        catch { items = await this.pages(`/playlists/${p.id}/tracks?limit=100`); }
+        lists.push({ ...base, tracks: items.map(x => toTrack(x.item || x.track)).filter(Boolean) });
+      } catch { skipped.push(p.name); }
+    }
+    return { lists, skipped };
   },
 
   async play(t) {
