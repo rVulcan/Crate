@@ -1,6 +1,7 @@
-// Backgrounds: "colors" (soft glow from the cover), "scene" (mountains tinted by the cover), "photo" (your own image), "off".
+// Backgrounds: "visual" (music visualizer, see viz.js), "colors" (soft glow from the cover), "scene" (mountains tinted by the cover), "photo" (your own image), "off".
 // Everything is drawn once; a song change only updates CSS color variables, which the browser cross-fades.
 // No live blur filters, which were the main cause of slowness on phones.
+import { viz } from './viz.js';
 const KEY = 'crate.bg';
 const root = document.documentElement;
 const state = (() => {
@@ -108,6 +109,7 @@ async function loadPhoto() {
 function applyMode() {
   root.dataset.bg = state.mode;
   root.style.setProperty('--dim', String(state.dim));
+  viz.setActive(state.mode === 'visual');
 }
 export const background = {
   get mode() { return state.mode; },

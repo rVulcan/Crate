@@ -2,7 +2,7 @@
 // can play inside Crate.
 // To look like an ordinary website to Spotify, the app is served from a private local web address
 // (http://127.0.0.1:43117/, which Spotify accepts as a redirect URI) and reports a plain Chrome user agent.
-const { app, BrowserWindow, components, shell } = require('electron');
+const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -50,8 +50,9 @@ function startServer() {
 
 function createWindow(port) {
   win = new BrowserWindow({
-    width: 1280, height: 840, minWidth: 380, minHeight: 600,
+    width: 1280, height: 840, minWidth: 820, minHeight: 600,
     backgroundColor: '#121214', autoHideMenuBar: true, title: 'Crate',
+    frame: false,   // no title bar: Crate's own top bar is the drag area and has the window buttons
     icon: path.join(WWW, 'icons', 'icon-512.png'),
     // preload runs in Spotify's player frame too (nodeIntegrationInSubFrames only means "run preload in sub-frames" here; Node stays off)
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), nodeIntegrationInSubFrames: true },
@@ -64,6 +65,24 @@ function createWindow(port) {
   win.loadURL(`http://127.0.0.1:${port}/`);
 }
 
+// Window buttons drawn by Crate (see preload.js).
+ipcMain.on('crate:win', (e, action) => {
+  const w = BrowserWindow.fromWebContents(e.sender); if (!w) return;
+  if (action === 'min') w.minimize();
+  if (action === 'max') w.isMaximized() ? w.unmaximize() : w.maximize();
+  if (action === 'close') w.close();
+});
+
+// Visualizer: lets Crate listen to what the PC is playing (system audio loopback). The audio is only
+// measured for the animation; the screen picture that comes with the request is dropped straight away.
+function allowLoopback() {
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    desktopCapturer.getSources({ types: ['screen'] })
+      .then(sources => callback(sources[0] ? { video: sources[0], audio: 'loopback' } : {}))
+      .catch(() => callback({}));
+  });
+}
+
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
 
@@ -71,6 +90,7 @@ app.whenReady().then(async () => {
   try { if (components?.whenReady) await components.whenReady(); }
   catch (e) { console.error('Widevine not available; Spotify will fall back to controlling the Spotify app.', e); }
   console.log('Widevine status:', components?.status ? JSON.stringify(components.status()) : 'n/a');
+  allowLoopback();
   const port = await startServer();
   createWindow(port);
 });

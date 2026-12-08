@@ -18,6 +18,7 @@
   <div class="bglayer glow"></div>
   <div class="bglayer scene" id="bgScene"></div>
   <div class="bglayer photo" id="bgPhoto"></div>
+  <canvas class="bglayer viz" id="bgViz"></canvas>
   <div class="veil"></div>
 </div>
 
@@ -30,6 +31,14 @@
       <button class="nav" data-view="queue">Queue</button>
     </nav>
     <div class="tools">
+      <div class="libtools" id="libTools" hidden>
+        <label class="lf" title="Filter"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg><input id="libFilter" type="search" placeholder="Filter" autocomplete="off" aria-label="Filter library"></label>
+        <div class="vtog" role="group" aria-label="Library view">
+          <button id="vWheel" aria-label="Cover wheel" title="Cover wheel"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="7" rx="1.5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><rect x="6" y="15" width="12" height="6" rx="1.5"/></svg></button>
+          <button id="vList" aria-label="List" title="List"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><rect x="3" y="4" width="3.5" height="3.5" rx=".8"/><rect x="3" y="10" width="3.5" height="3.5" rx=".8"/><rect x="3" y="16" width="3.5" height="3.5" rx=".8"/></svg></button>
+        </div>
+        <button class="nav ico" id="libNew" aria-label="New playlist" title="New playlist"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
       <button class="nav ico" data-view="search" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
       <button class="nav ico" data-view="now" aria-label="Now playing"><svg viewBox="0 0 24 24"><path d="M4 18V8M9 18V4M14 18v-7M19 18v-4"/></svg></button>
       <button class="nav ico" data-view="services" aria-label="Services and settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
@@ -75,15 +84,6 @@
     <section class="view" id="v-library">
       <div class="lib" id="lib">
         <aside class="libside">
-          <div class="libhead">
-            <h2 id="libTitle">Playlists</h2>
-            <button class="ghost" id="libNew">New playlist</button>
-            <div class="vtog" role="group" aria-label="Library view">
-              <button id="vWheel" aria-label="Cover wheel" title="Cover wheel"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="7" rx="1.5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><rect x="6" y="15" width="12" height="6" rx="1.5"/></svg></button>
-              <button id="vList" aria-label="List" title="List"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><rect x="3" y="4" width="3.5" height="3.5" rx=".8"/><rect x="3" y="10" width="3.5" height="3.5" rx=".8"/><rect x="3" y="16" width="3.5" height="3.5" rx=".8"/></svg></button>
-            </div>
-          </div>
-          <input id="libFilter" class="filter" type="search" placeholder="Filter" autocomplete="off">
           <div id="libList" class="liblist" role="listbox" aria-label="Library"></div>
           <div id="libWheel" class="wheelbox" hidden>
             <div class="wheel" id="wheel" tabindex="0" aria-label="Cover wheel: scroll to pick"></div>

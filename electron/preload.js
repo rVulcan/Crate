@@ -1,7 +1,7 @@
 // Runs in every frame, including Spotify's embedded player frame (sdk.scdn.co).
 // On Windows, Chromium offers Microsoft PlayReady, and Spotify's player picks it; Spotify's licence server then
 // answers 403 for Crate. Hiding PlayReady makes the player use Widevine, which castLabs signed (VMP) for Crate.
-const { contextBridge, webFrame } = require('electron');
+const { contextBridge, webFrame, ipcRenderer } = require('electron');
 
 function hidePlayReady() {
   const nav = window.navigator;
@@ -21,4 +21,17 @@ try {
   else webFrame.executeJavaScript(`(${hidePlayReady.toString()})()`);
 } catch (e) {
   webFrame.executeJavaScript(`(${hidePlayReady.toString()})()`).catch(() => {});
+}
+
+// Crate's own window buttons (the Windows title bar is hidden) and visualizer support, main page only.
+let top = true; try { top = window.top === window; } catch { top = false; }
+if (top) {
+  try {
+    contextBridge.exposeInMainWorld('crateWin', {
+      min: () => ipcRenderer.send('crate:win', 'min'),
+      max: () => ipcRenderer.send('crate:win', 'max'),
+      close: () => ipcRenderer.send('crate:win', 'close'),
+      loopback: process.platform === 'win32',
+    });
+  } catch (e) { console.warn('Crate window controls unavailable', e); }
 }
