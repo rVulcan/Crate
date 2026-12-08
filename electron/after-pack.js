@@ -8,5 +8,5 @@ exports.default = async function afterPack(context) {
     return;
   }
   console.log('Signing for Widevine VMP with castLabs EVS…');
-  execSync(`python -m castlabs_evs.vmp sign-pkg "${context.appOutDir}"`, { stdio: 'inherit' });
+  execSync(`python -m castlabs_evs.vmp sign-pkg "${context.appOutDir}"`, { stdio: 'inherit', env: { ...process.env, EVS_NO_ASK: '1' } });
 };

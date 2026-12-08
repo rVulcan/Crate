@@ -88,8 +88,9 @@ function loadSdk() {
       sdk.addListener('player_state_changed', s => {
         if (!s) return;
         const was = snap;
-        snap = { position: s.position, duration: s.duration, paused: s.paused, at: Date.now(), uri: s.track_window.current_track?.uri };
-        if (mode === 'sdk' && playingUri && Date.now() - startedAt > 2500 && s.paused && s.position === 0 && !was.paused) { playingUri = null; onEnded(); }
+        const ct = s.track_window.current_track || {};
+        snap = { position: s.position, duration: s.duration, paused: s.paused, at: Date.now(), uri: ct.uri };
+        if (mode === 'sdk') checkEnd(was, { uri: ct.uri, linked: ct.linked_from?.uri, name: ct.name, paused: s.paused, position: s.position });
       });
       sdk.connect();
     };
@@ -105,15 +106,38 @@ function loadSdk() {
   return sdkP;
 }
 
+// End-of-song detection, shared by all three modes.
+// Spotify often plays a relinked copy of a song (different URI, e.g. a regional version), which used to look
+// like "the song changed" and made Crate skip after a few seconds. Now a song only counts as finished when
+// it was near its end; if Spotify switches mid-song (you picked something in Spotify), Crate just stops following.
+let sawOurs = false;
+const isOurs = st => !!playingUri && (st.uri === playingUri || st.linked === playingUri ||
+  (!!current && !!st.name && st.name === current.title));
+function checkEnd(was, st) {
+  if (!playingUri || mode === null) return;
+  const nearEnd = (was.duration || 0) > 0 && was.position > was.duration - 5000;
+  if (isOurs(st)) {
+    sawOurs = true;
+    if (st.paused && !st.position && !was.paused && nearEnd) finish();
+    return;
+  }
+  if (!sawOurs) return;           // still starting up
+  if (nearEnd) finish();          // Spotify moved on to its own next song
+  else { playingUri = null; }     // changed from inside Spotify: stop following
+}
+function finish() {
+  playingUri = null; sawOurs = false;
+  if (mode === 'connect') api(`/me/player/pause${devQ('?')}`, { method: 'PUT' }).catch(() => {});
+  if (mode === 'remote') capCall('SpotifyRemote', 'pause').catch(() => {});
+  onEnded();
+}
+
 // Android: Spotify App Remote (native add-on). Wakes the Spotify app in the background; no need to open it.
 function onRemoteState(st) {
   if (!st) return;
   const was = snap;
   snap = { position: st.position || 0, duration: st.duration || snap.duration, paused: !!st.paused, at: Date.now(), uri: st.uri };
-  if (mode !== 'remote' || !playingUri || Date.now() - startedAt < 2500) return;
-  if (st.uri !== playingUri || (st.paused && !st.position && !was.paused)) {   // song finished (or Spotify moved on)
-    playingUri = null; capCall('SpotifyRemote', 'pause').catch(() => {}); onEnded();
-  }
+  if (mode === 'remote') checkEnd(was, { uri: st.uri, name: st.name, paused: !!st.paused, position: st.position || 0 });
 }
 async function useRemote() {
   if (!capacitor || remoteMissing) return false;
@@ -146,8 +170,7 @@ function startPoll() {
       if (!s?.item) return;
       const was = snap;
       snap = { position: s.progress_ms, duration: s.item.duration_ms, paused: !s.is_playing, at: Date.now(), uri: s.item.uri };
-      const finished = s.item.uri !== playingUri || (!s.is_playing && s.progress_ms === 0 && !was.paused);
-      if (mode === 'connect' && playingUri && Date.now() - startedAt > 4000 && finished) { playingUri = null; api('/me/player/pause', { method: 'PUT' }).catch(() => {}); onEnded(); }
+      if (mode === 'connect') checkEnd(was, { uri: s.item.uri, linked: s.item.linked_from?.uri, name: s.item.name, paused: !s.is_playing, position: s.progress_ms });
     } catch {}
   }, 1500);
 }
@@ -318,7 +341,7 @@ export const spotify = {
     clearInterval(poll);
     if (await useRemote()) {
       mode = 'remote';
-      playingUri = t.uri; startedAt = Date.now();
+      playingUri = t.uri; startedAt = Date.now(); sawOurs = false;
       snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
       return capCall('SpotifyRemote', 'play', { uri: t.uri });
     }
@@ -327,7 +350,7 @@ export const spotify = {
       catch (e) { sdkBroken = true; console.warn('Spotify in-app player unavailable:', e.message); }
     }
     if (mode !== 'sdk' || sdkBroken) { mode = 'connect'; dev = await connectDevice(); startPoll(); }
-    playingUri = t.uri; startedAt = Date.now();
+    playingUri = t.uri; startedAt = Date.now(); sawOurs = false;
     snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
     await api(`/me/player/play?device_id=${dev}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
   },
