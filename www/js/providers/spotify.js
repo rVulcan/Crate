@@ -156,7 +156,7 @@ async function useRemote() {
 // Desktop: in-app player failed (no DRM / licence refused) -> control the Spotify app instead, once per session.
 async function fallBack(why) {
   sdkBroken = true;
-  window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Spotify can\'t play inside Crate here, so Crate is controlling the Spotify app instead.' }));
+  window.dispatchEvent(new CustomEvent('crate:info', { detail: `Spotify refused to play inside Crate (${why || 'playback error'}). Controlling the Spotify app instead.` }));
   console.warn('Spotify in-app player unavailable:', why);
   if (current) await spotify.play(current).catch(e => window.dispatchEvent(new CustomEvent('crate:error', { detail: e.message })));
 }
@@ -347,7 +347,10 @@ export const spotify = {
     }
     if (sdkPossible()) {
       try { await loadSdk(); dev = deviceId; sdk.activateElement?.(); mode = 'sdk'; }
-      catch (e) { sdkBroken = true; console.warn('Spotify in-app player unavailable:', e.message); }
+      catch (e) {
+        sdkBroken = true; console.warn('Spotify in-app player unavailable:', e.message);
+        window.dispatchEvent(new CustomEvent('crate:info', { detail: `Spotify won't play inside Crate (${e.message}). Controlling the Spotify app instead.` }));
+      }
     }
     if (mode !== 'sdk' || sdkBroken) { mode = 'connect'; dev = await connectDevice(); startPoll(); }
     playingUri = t.uri; startedAt = Date.now(); sawOurs = false;

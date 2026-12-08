@@ -48,7 +48,7 @@ Each app has its own return address. Open **Services** in the app; the Spotify c
 | App | Redirect URI |
 |---|---|
 | Android | `crate://callback` (sign-in opens in Chrome, then returns to Crate) |
-| Windows | `crate://app/` |
+| Windows | `http://127.0.0.1:43117/` (since 2026-12-08; was `crate://app/`) |
 | Linux | `tauri://localhost/` |
 
 You can add all three to the same Spotify developer app. On Android, sign-in happens in Chrome, so any Spotify login method works. On desktop, sign in with your Spotify email and password ("Continue with Google" is blocked inside apps by Google).

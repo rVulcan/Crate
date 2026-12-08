@@ -1,47 +1,71 @@
-// Crate for Windows: Electron (castLabs build with Widevine DRM) so Spotify's Web Playback SDK can play inside Crate.
-// The app is served from a private, secure crate:// address instead of file:// (DRM and sign-in need a real origin).
-const { app, BrowserWindow, components, protocol, net, shell } = require('electron');
+// Crate for Windows: Electron (castLabs build with Widevine DRM, VMP-signed) so Spotify's Web Playback SDK
+// can play inside Crate.
+// To look like an ordinary website to Spotify, the app is served from a private local web address
+// (http://127.0.0.1:43117/, which Spotify accepts as a redirect URI) and reports a plain Chrome user agent.
+const { app, BrowserWindow, components, shell } = require('electron');
+const http = require('http');
+const fs = require('fs');
 const path = require('path');
-const { pathToFileURL } = require('url');
 
 const WWW = path.join(__dirname, '..', 'www');
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'crate', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
-]);
+const PORTS = [43117, 43118, 43119];
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
+};
+
+// Drop the "Electron/x" and "Crate/x" parts so Spotify sees a normal Chrome browser.
+app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/i, '').replace(/ crate\/\S+/i, '');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 let win = null;
 
-function serveApp() {
-  protocol.handle('crate', req => {
-    const url = new URL(req.url);
-    let rel = decodeURIComponent(url.pathname);
+function startServer() {
+  const server = http.createServer((req, res) => {
+    let rel = '/';
+    try { rel = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname); } catch {}
     if (rel === '/' || rel === '') rel = '/index.html';
     const file = path.normalize(path.join(WWW, rel));
-    if (!file.startsWith(WWW)) return new Response('Not found', { status: 404 });
-    return net.fetch(pathToFileURL(file).toString());
+    if (!file.startsWith(WWW)) { res.writeHead(404); return res.end(); }
+    fs.readFile(file, (err, data) => {
+      if (err) { res.writeHead(404); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
+  });
+  return new Promise((resolve, reject) => {
+    const tryPort = i => {
+      if (i >= PORTS.length) return reject(new Error('No free port for Crate'));
+      server.once('error', () => tryPort(i + 1));
+      server.listen(PORTS[i], '127.0.0.1', () => resolve(PORTS[i]));
+    };
+    tryPort(0);
   });
 }
 
-function createWindow() {
+function createWindow(port) {
   win = new BrowserWindow({
     width: 1280, height: 840, minWidth: 380, minHeight: 600,
     backgroundColor: '#121214', autoHideMenuBar: true, title: 'Crate',
-    icon: path.join(__dirname, '..', 'www', 'icons', 'icon-512.png'),
+    icon: path.join(WWW, 'icons', 'icon-512.png'),
     webPreferences: { contextIsolation: true, sandbox: true },
   });
-  // Links meant for the browser (help pages, etc.) open outside Crate.
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
-  win.loadURL('crate://app/index.html');
+  // Ctrl+Shift+I opens developer tools, handy for seeing why Spotify refuses playback.
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win.webContents.toggleDevTools();
+  });
+  win.loadURL(`http://127.0.0.1:${port}/`);
 }
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
 
 app.whenReady().then(async () => {
-  serveApp();
-  // castLabs: wait until the Widevine module is installed/updated before opening the window.
   try { if (components?.whenReady) await components.whenReady(); }
   catch (e) { console.error('Widevine not available; Spotify will fall back to controlling the Spotify app.', e); }
-  createWindow();
+  console.log('Widevine status:', components?.status ? JSON.stringify(components.status()) : 'n/a');
+  const port = await startServer();
+  createWindow(port);
 });

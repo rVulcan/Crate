@@ -66,15 +66,18 @@ const I = {
 };
 const dot = p => P[p] ? `<i class="dot" style="--c:${P[p].color}"></i>` : '';
 const img = (src, cls = '') => src ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" decoding="async">` : '';
-function mosaicHtml(tracks, name) {
-  const arts = [...new Set(tracks.map(t => t.thumb || t.art).filter(Boolean))].slice(0, 4);
+// big = cover shown large (wheel, headers): use full-size art; small = list rows: use thumbnails.
+function mosaicHtml(tracks, name, big) {
+  const arts = [...new Set(tracks.map(t => (big ? t.art || t.thumb : t.thumb || t.art)).filter(Boolean))].slice(0, 4);
   if (arts.length >= 4) return `<span class="mosaic">${arts.map(a => img(a)).join('')}</span>`;
   if (arts.length) return `<span class="mosaic">${img(arts[0], 'one')}</span>`;
   return `<span class="mosaic"><span class="none">${name ? esc(name.trim()[0]?.toUpperCase() || '♪') : I.note}</span></span>`;
 }
-const coverOf = c => c.type === 'album'
-  ? (c.thumb || c.art ? `<span class="mosaic">${img(c.thumb || c.art, 'one')}</span>` : mosaicHtml(c.tracks, ''))
-  : mosaicHtml(c.tracks, c.name);
+const coverOf = (c, big) => {
+  if (c.type !== 'album') return mosaicHtml(c.tracks, c.name, big);
+  const src = big ? c.art || c.thumb : c.thumb || c.art;
+  return src ? `<span class="mosaic">${img(src, 'one')}</span>` : mosaicHtml(c.tracks, '', big);
+};
 const artistLinks = t => {
   const list = t.artists?.length ? t.artists.slice(0, 2) : [{ name: t.artist }];
   return list.map((a, i) => `<button class="lnk" data-act="artist" data-a="${i}">${esc(a.name)}</button>`).join(', ');
@@ -236,7 +239,7 @@ function renderWheel(shown, empty, foot) {
   const wheel = $('#wheel');
   W.items = shown; W.foot = foot; W.center = -1;
   if (!shown.length) { wheel.innerHTML = ''; $('#wcap').innerHTML = empty + foot; return; }
-  wheel.innerHTML = '<div class="wsp"></div>' + shown.map((c, i) => `<button class="wi" data-wi="${i}" aria-label="${esc(c.name)}">${coverOf(c)}</button>`).join('') + '<div class="wsp"></div>';
+  wheel.innerHTML = '<div class="wsp"></div>' + shown.map((c, i) => `<button class="wi" data-wi="${i}" aria-label="${esc(c.name)}">${coverOf(c, true)}</button>`).join('') + '<div class="wsp"></div>';
   const i = Math.max(0, shown.findIndex(c => c.id === S.sel[S.view]));
   requestAnimationFrame(() => { wheelTo(i, 'instant'); layoutWheel(true); });
 }
@@ -248,15 +251,18 @@ function layoutWheel(quiet) {
   const wheel = $('#wheel'); if (!W.items.length || $('#libWheel').hidden) return;
   const mid = wheel.scrollTop + wheel.clientHeight / 2;
   let best = -1, bestD = Infinity;
+  // Covers ride a semicircle: the centre cover sits nearest the songs, the rest curve away toward the edge.
+  const R = Math.max(220, wheel.clientHeight * 0.62);
   wheel.querySelectorAll('.wi').forEach(el => {
-    const h = el.offsetHeight || 1, d = (el.offsetTop + h / 2 - mid) / (h * 0.44);
-    const a = Math.abs(d), s = Math.sign(d);
+    const h = el.offsetHeight || 1, step = h * 0.44, d = (el.offsetTop + h / 2 - mid) / step;
+    const a = Math.abs(d);
     if (a < bestD) { bestD = a; best = +el.dataset.wi; }
-    if (a > 7) { el.style.opacity = '0'; return; }
-    const r = Math.min(a, 1.6);
-    // pull outer covers toward the centre so the stack stays tight instead of leaving gaps
-    el.style.transform = `translateY(${-s * Math.max(0, Math.min(a, 5) - 1) * 16}px) translateZ(${-Math.min(a, 4) * 45}px) rotateX(${-s * r * 30}deg) scale(${1 - Math.min(a, 3) * 0.08})`;
-    el.style.opacity = String(Math.max(0, 1 - Math.max(0, a - 0.6) * 0.22));
+    const th = Math.max(-1.5, Math.min(1.5, (d * step) / R));          // angle on the arc (radians)
+    if (a > 9) { el.style.opacity = '0'; return; }
+    const ty = R * Math.sin(th) - d * step;                            // move from the straight column onto the arc
+    const tx = R * (1 - Math.cos(th));                                 // bulge: further covers drift right
+    el.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) rotate(${(th * 26).toFixed(2)}deg) scale(${(1 - Math.min(a, 4) * 0.07).toFixed(3)})`;
+    el.style.opacity = String(Math.max(0, 1 - Math.max(0, a - 0.6) * 0.17));
     el.style.zIndex = String(100 - Math.round(a * 10));
   });
   if (best !== W.center) {
@@ -313,14 +319,14 @@ function renderLibMain(anim) {
     const artist = c.artists?.[0] || (c.artistId ? { id: c.artistId, name: c.by } : { name: c.by });
     el._artist = { provider: c.provider, ...artist };
     hero = heroHtml({
-      cover: coverOf(c), kind: `${dot(c.provider)}Album${c.saved ? ' · saved' : ''}`, title: c.name,
+      cover: coverOf(c, true), kind: `${dot(c.provider)}Album${c.saved ? ' · saved' : ''}`, title: c.name,
       sub: `<button data-col="artist">${esc(c.by || '')}</button>${c.year ? ` · ${esc(c.year)}` : ''} · ${count}${c.saved ? '' : ' in your library'}`,
       buttons: playBtns(`${c.albumId && P[c.provider]?.album ? '<button class="btn alt" data-col="full">Full album</button>' : ''}<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn: `<button class="back m" data-libback>${I.back}Albums</button>`,
     });
   } else {
     hero = heroHtml({
-      cover: coverOf(c), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
+      cover: coverOf(c, true), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
       sub: `${c.builtin ? '' : `by ${esc(c.by || 'You')} · `}${count}`,
       buttons: playBtns(`<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn: `<button class="back m" data-libback>${I.back}Playlists</button>`,
@@ -911,4 +917,4 @@ if (window.Capacitor?.isNativePlatform?.()) {
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
-if ('serviceWorker' in navigator && isSecureContext && location.protocol.startsWith('http') && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && isSecureContext && location.protocol.startsWith('http') && location.hostname !== '127.0.0.1' && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});

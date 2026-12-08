@@ -58,7 +58,8 @@ main{position:relative;overflow:hidden}
 
 /* ---------- library: list left, songs right ---------- */
 #v-library{padding:8px max(2vw,12px) 0;overflow:hidden}
-.lib{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:16px;height:100%;max-width:1400px}
+.lib{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,360px);gap:16px;height:100%;max-width:1400px}
+.libside{order:2}
 .libside{display:flex;flex-direction:column;min-height:0;background:var(--glass);border-radius:16px;padding:14px 10px 0}
 .libhead{display:flex;align-items:center;gap:8px;padding:0 6px 10px}
 .libhead h2{margin:0;font-size:22px;letter-spacing:-.01em;flex:1}
@@ -84,16 +85,16 @@ main{position:relative;overflow:hidden}
 .vtog button.on{background:var(--ink);color:var(--bg)}
 .wheelbox{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
 .wheelbox[hidden]{display:none}
-.wheel{--ws:min(190px,58%);position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory;perspective:900px;scrollbar-width:none;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;outline-offset:-2px}
+.wheel{--ws:min(170px,50%);position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory;scrollbar-width:none;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;outline-offset:-2px}
 .wheel::-webkit-scrollbar{display:none}
 .wheel.drag{scroll-snap-type:none;cursor:grabbing}
 .wsp{height:40%;flex:none}
-.wi{display:block;width:var(--ws);aspect-ratio:1;margin:calc(var(--ws) * -.28) auto;scroll-snap-align:center;border-radius:10px;overflow:hidden;position:relative;background:var(--soft);
+.wi{display:block;width:var(--ws);aspect-ratio:1;margin:calc(var(--ws) * -.28) 0 calc(var(--ws) * -.28) 12%;scroll-snap-align:center;border-radius:10px;overflow:hidden;position:relative;background:var(--soft);
   box-shadow:0 18px 40px -18px rgba(0,0,0,.75);transform-origin:50% 50%;will-change:transform,opacity;transition:transform .12s ease-out,opacity .12s}
 .wi.center{box-shadow:0 26px 60px -20px rgba(0,0,0,.85),0 0 0 2px var(--ink)}
-.wcap{text-align:center;padding:10px 8px 12px;min-height:66px}
+.wcap{text-align:left;padding:10px 12px 12px 12%;min-height:66px}
 .wcap b{display:block;font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wcap small{display:flex;justify-content:center;align-items:center;gap:5px;color:var(--mute);font-size:13px}
+.wcap small{display:flex;align-items:center;gap:5px;color:var(--mute);font-size:13px}
 .wcap .libfoot{padding:6px 0 0}
 
 /* covers: single image or 2x2 mosaic */
