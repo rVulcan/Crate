@@ -78,9 +78,17 @@
           <div class="libhead">
             <h2 id="libTitle">Playlists</h2>
             <button class="ghost" id="libNew">New playlist</button>
+            <div class="vtog" role="group" aria-label="Library view">
+              <button id="vWheel" aria-label="Cover wheel" title="Cover wheel"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="7" rx="1.5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><rect x="6" y="15" width="12" height="6" rx="1.5"/></svg></button>
+              <button id="vList" aria-label="List" title="List"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><rect x="3" y="4" width="3.5" height="3.5" rx=".8"/><rect x="3" y="10" width="3.5" height="3.5" rx=".8"/><rect x="3" y="16" width="3.5" height="3.5" rx=".8"/></svg></button>
+            </div>
           </div>
           <input id="libFilter" class="filter" type="search" placeholder="Filter" autocomplete="off">
           <div id="libList" class="liblist" role="listbox" aria-label="Library"></div>
+          <div id="libWheel" class="wheelbox" hidden>
+            <div class="wheel" id="wheel" tabindex="0" aria-label="Cover wheel: scroll to pick"></div>
+            <div class="wcap" id="wcap" aria-live="polite"></div>
+          </div>
         </aside>
         <section class="libmain" id="libMain" aria-live="polite"></section>
       </div>

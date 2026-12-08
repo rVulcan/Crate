@@ -24,6 +24,7 @@ To rebuild without changing anything, go to **Actions → Build apps → Run wor
 
 ## What's new in v2
 - **Faster:** no live blur effects, long playlists draw in chunks as you scroll, small thumbnails in lists
+- **Cover wheel:** the AURA-style 3D cover stack is back on the left of Albums / Playlists (scroll, drag or ↑ ↓; on phones tap the centre cover); the corner button switches to a plain list
 - **Library layout:** Albums / Playlists list on the left, the selected one's songs on the right with an animation (on phones the songs slide in over the list)
 - **Album and artist pages:** search shows artists, albums and songs; tap any artist or album name to open its page; save albums to your library (Spotify and Apple Music)
 - **Backgrounds:** Mountains or Album colors (both tinted by the current song), your own photo, or plain, with a dim slider (Settings)

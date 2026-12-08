@@ -33,6 +33,7 @@ const S = {
   volume: store.get('crate.volume', 0.8),
   view: 'playlists', prevView: 'playlists', pages: [],
   sel: { albums: null, playlists: 'liked' }, libFilter: { albums: '', playlists: '' },
+  libView: store.get('crate.libView', 'wheel'),   // 'wheel' (cover wheel) or 'list'
 };
 let version = 0;   // bumps whenever library data changes (cache key for derived albums)
 let likedKeys = new Set(S.liked.map(key));
@@ -220,10 +221,81 @@ function renderLibList() {
   const all = collections(kind);
   const shown = f ? all.filter(c => `${c.name} ${c.by || ''}`.toLowerCase().includes(f)) : all;
   const removed = kind === 'albums' ? S.hidden.albums.length : S.hidden.playlists.length;
-  $('#libList').innerHTML = (shown.length ? shown.map(c => libItemHtml(c, c.id === S.sel[kind])).join('')
-    : `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? 'Albums appear here as you like songs, add them to playlists, or save albums from album pages.' : 'No playlists yet.'}</div>`)
-    + (removed ? `<div class="libfoot">${removed} removed from your library · <button data-restore="${kind}">Restore</button></div>` : '');
+  const empty = `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? 'Albums appear here as you like songs, add them to playlists, or save albums from album pages.' : 'No playlists yet.'}</div>`;
+  const foot = removed ? `<div class="libfoot">${removed} removed from your library · <button data-restore="${kind}">Restore</button></div>` : '';
+  const wheelOn = S.libView === 'wheel';
+  $('#vWheel').classList.toggle('on', wheelOn); $('#vList').classList.toggle('on', !wheelOn);
+  $('#libList').hidden = wheelOn; $('#libWheel').hidden = !wheelOn;
+  if (wheelOn) renderWheel(shown, empty, foot);
+  else $('#libList').innerHTML = (shown.length ? shown.map(c => libItemHtml(c, c.id === S.sel[kind])).join('') : empty) + foot;
 }
+
+/* ---- cover wheel: covers stacked in 3D; scroll, drag or use ↑ ↓ to spin it ---- */
+const W = { items: [], center: -1, settle: 0, foot: '' };
+function renderWheel(shown, empty, foot) {
+  const wheel = $('#wheel');
+  W.items = shown; W.foot = foot; W.center = -1;
+  if (!shown.length) { wheel.innerHTML = ''; $('#wcap').innerHTML = empty + foot; return; }
+  wheel.innerHTML = '<div class="wsp"></div>' + shown.map((c, i) => `<button class="wi" data-wi="${i}" aria-label="${esc(c.name)}">${coverOf(c)}</button>`).join('') + '<div class="wsp"></div>';
+  const i = Math.max(0, shown.findIndex(c => c.id === S.sel[S.view]));
+  requestAnimationFrame(() => { wheelTo(i, 'instant'); layoutWheel(true); });
+}
+function wheelTo(i, behavior = 'smooth') {
+  const wheel = $('#wheel'), el = wheel.querySelector(`[data-wi="${i}"]`); if (!el) return;
+  wheel.scrollTo({ top: el.offsetTop + el.offsetHeight / 2 - wheel.clientHeight / 2, behavior });
+}
+function layoutWheel(quiet) {
+  const wheel = $('#wheel'); if (!W.items.length || $('#libWheel').hidden) return;
+  const mid = wheel.scrollTop + wheel.clientHeight / 2;
+  let best = -1, bestD = Infinity;
+  wheel.querySelectorAll('.wi').forEach(el => {
+    const h = el.offsetHeight || 1, d = (el.offsetTop + h / 2 - mid) / (h * 0.44);
+    const a = Math.abs(d), s = Math.sign(d);
+    if (a < bestD) { bestD = a; best = +el.dataset.wi; }
+    if (a > 7) { el.style.opacity = '0'; return; }
+    const r = Math.min(a, 1.6);
+    // pull outer covers toward the centre so the stack stays tight instead of leaving gaps
+    el.style.transform = `translateY(${-s * Math.max(0, Math.min(a, 5) - 1) * 16}px) translateZ(${-Math.min(a, 4) * 45}px) rotateX(${-s * r * 30}deg) scale(${1 - Math.min(a, 3) * 0.08})`;
+    el.style.opacity = String(Math.max(0, 1 - Math.max(0, a - 0.6) * 0.22));
+    el.style.zIndex = String(100 - Math.round(a * 10));
+  });
+  if (best !== W.center) {
+    W.center = best;
+    wheel.querySelectorAll('.wi.center').forEach(el => el.classList.remove('center'));
+    wheel.querySelector(`[data-wi="${best}"]`)?.classList.add('center');
+    const c = W.items[best];
+    if (c) {
+      const n = c.tracks.length;
+      $('#wcap').innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${isSpotifyList(c) ? dot('spotify') : ''}${n} song${n === 1 ? '' : 's'}`}</small>${W.foot}`;
+    }
+  }
+  // On a computer the centred cover opens on the right once the wheel stops; on a phone, tap it to open.
+  clearTimeout(W.settle);
+  if (!quiet && !mobile.matches) W.settle = setTimeout(() => { const c = W.items[W.center]; if (c && c.id !== S.sel[S.view]) selectItem(c.id); }, 220);
+}
+{
+  const wheel = $('#wheel');
+  wheel.addEventListener('scroll', () => requestAnimationFrame(() => layoutWheel(false)), { passive: true });
+  wheel.addEventListener('click', e => {
+    const b = e.target.closest('[data-wi]'); if (!b || Date.now() - W.dragEnd < 300) return;
+    const i = +b.dataset.wi;
+    if (i === W.center) selectItem(W.items[i].id); else wheelTo(i);
+  });
+  wheel.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); wheelTo(Math.max(0, Math.min(W.items.length - 1, W.center + (e.key === 'ArrowDown' ? 1 : -1)))); }
+    if (e.key === 'Enter' && W.items[W.center]) selectItem(W.items[W.center].id);
+  });
+  // drag to spin with a mouse (touch already scrolls natively)
+  let drag = null; W.dragEnd = 0;
+  wheel.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') drag = { y: e.clientY, s: wheel.scrollTop, moved: false }; });
+  addEventListener('pointermove', e => { if (!drag) return; const dy = e.clientY - drag.y; if (Math.abs(dy) > 4) { drag.moved = true; wheel.classList.add('drag'); } wheel.scrollTop = drag.s - dy; });
+  addEventListener('pointerup', () => { if (!drag) return; const moved = drag.moved; drag = null; wheel.classList.remove('drag'); if (moved) { W.dragEnd = Date.now(); wheelTo(W.center); } });
+  $('#wcap').addEventListener('click', e => { const r = e.target.closest('[data-restore]'); if (r) restoreHidden(r.dataset.restore); });
+  addEventListener('resize', () => layoutWheel(true));
+}
+function setLibView(v) { S.libView = v; store.set('crate.libView', v); renderLibList(); }
+$('#vWheel').onclick = () => setLibView('wheel');
+$('#vList').onclick = () => setLibView('list');
 function heroHtml({ cover, round, kind, title, sub, buttons, backBtn }) {
   return `${backBtn || ''}<div class="hero"><span class="cv${round ? ' round' : ''}">${cover}</span><div>
     <div class="kind">${kind}</div><h1>${esc(title)}</h1><p class="sub">${sub}</p><div class="btns">${buttons}</div></div></div>`;
@@ -282,6 +354,7 @@ function selectItem(id) {
   const kind = S.view, changed = S.sel[kind] !== id;
   S.sel[kind] = id;
   $$('#libList .li').forEach(li => { const on = li.dataset.sel === id; li.classList.toggle('on', on); li.setAttribute('aria-selected', on); });
+  if (S.libView === 'wheel') { const i = W.items.findIndex(c => c.id === id); if (i >= 0 && i !== W.center) wheelTo(i); }
   if (changed || mobile.matches) renderLibMain(true);
   $('#lib').classList.add('open');
 }

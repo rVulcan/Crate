@@ -77,6 +77,25 @@ main{position:relative;overflow:hidden}
 .libfoot button{text-decoration:underline;color:var(--ink)}
 .libmain{overflow-y:auto;min-height:0;border-radius:16px;padding:20px clamp(14px,2.5vw,32px) 40px;overscroll-behavior:contain}
 
+/* view toggle + cover wheel (the AURA-style scroll) */
+.vtog{display:flex;gap:2px;background:var(--soft);border-radius:999px;padding:3px}
+.vtog button{width:30px;height:28px;border-radius:999px;display:grid;place-items:center;color:var(--mute)}
+.vtog button svg{width:16px;height:16px}
+.vtog button.on{background:var(--ink);color:var(--bg)}
+.wheelbox{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.wheelbox[hidden]{display:none}
+.wheel{--ws:min(190px,58%);position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory;perspective:900px;scrollbar-width:none;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;outline-offset:-2px}
+.wheel::-webkit-scrollbar{display:none}
+.wheel.drag{scroll-snap-type:none;cursor:grabbing}
+.wsp{height:40%;flex:none}
+.wi{display:block;width:var(--ws);aspect-ratio:1;margin:calc(var(--ws) * -.28) auto;scroll-snap-align:center;border-radius:10px;overflow:hidden;position:relative;background:var(--soft);
+  box-shadow:0 18px 40px -18px rgba(0,0,0,.75);transform-origin:50% 50%;will-change:transform,opacity;transition:transform .12s ease-out,opacity .12s}
+.wi.center{box-shadow:0 26px 60px -20px rgba(0,0,0,.85),0 0 0 2px var(--ink)}
+.wcap{text-align:center;padding:10px 8px 12px;min-height:66px}
+.wcap b{display:block;font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wcap small{display:flex;justify-content:center;align-items:center;gap:5px;color:var(--mute);font-size:13px}
+.wcap .libfoot{padding:6px 0 0}
+
 /* covers: single image or 2x2 mosaic */
 .mosaic{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;width:100%;height:100%;background:var(--panel)}
 .mosaic img{width:100%;height:100%;object-fit:cover}
@@ -285,6 +304,7 @@ dialog>.ghost{width:100%}
 }
 @media (min-width:761px){ .lib .back.m{display:none} }
 @media (prefers-reduced-motion:reduce){
+  .wi{transition:none}
   .glow{animation:none} .enter *{animation:none!important} .libmain{transition:none} #toast{transition:none} .menu{animation:none}
 }
 #toast .undo{color:inherit;font-weight:700;text-decoration:underline;margin-left:8px}
