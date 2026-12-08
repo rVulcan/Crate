@@ -16,7 +16,7 @@
   "electronDownload": {
     "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
   },
-  "afterPack": "after-pack.js",
+  "afterSign": "after-pack.js",
   "win": {
     "target": [
       {

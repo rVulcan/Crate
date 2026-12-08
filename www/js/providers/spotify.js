@@ -69,7 +69,7 @@ async function api(path, opts = {}) {
   if (!r.ok) {
     if (r.status === 403 && /premium/i.test(txt)) throw new Error('Spotify playback needs a Premium account.');
     if (r.status === 404 && path.startsWith('/me/player')) throw new Error('No Spotify device found. Open the Spotify app, play anything for a second, then try again.');
-    throw new Error(`Spotify: ${j?.error?.message || r.status}`);
+    { const err = new Error(`Spotify: ${j?.error?.message || r.status}`); err.status = r.status; throw err; }
   }
   return j;
 }
@@ -321,17 +321,30 @@ export const spotify = {
   async playlists(known = {}) {
     const metas = (await this.pages('/me/playlists?limit=50')).filter(Boolean);
     const lists = [], skipped = [];
+    // Spotify blocks reading songs of some playlists (ones you follow but don't own) for apps in development mode.
+    // Remember those so every sync doesn't ask again; retry only when the playlist changes.
+    let blocked = {};
+    try { blocked = JSON.parse(localStorage.getItem('crate.spotify.blocked') || '{}'); } catch {}
     for (const p of metas) {
       const id = `sp-${p.id}`;
       const base = { id, name: p.name, by: p.owner?.display_name || 'Spotify', source: 'spotify', snapshot: p.snapshot_id };
       if (known[id] && known[id].snapshot === p.snapshot_id) { lists.push({ ...base, tracks: known[id].tracks }); continue; }
+      if (blocked[id] === p.snapshot_id) { skipped.push(p.name); continue; }
       try {
         let items;
         try { items = await this.pages(`/playlists/${p.id}/items?limit=100`); }
-        catch { items = await this.pages(`/playlists/${p.id}/tracks?limit=100`); }
+        catch (e) {
+          if (e.status === 403) throw e;
+          items = await this.pages(`/playlists/${p.id}/tracks?limit=100`);
+        }
         lists.push({ ...base, tracks: items.map(x => toTrack(x.item || x.track)).filter(Boolean) });
-      } catch { skipped.push(p.name); }
+        delete blocked[id];
+      } catch (e) {
+        skipped.push(p.name);
+        if (e.status === 403) blocked[id] = p.snapshot_id;
+      }
     }
+    try { localStorage.setItem('crate.spotify.blocked', JSON.stringify(blocked)); } catch {}
     return { lists, skipped };
   },
 
