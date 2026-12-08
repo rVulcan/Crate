@@ -7,8 +7,28 @@ const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 // Installed desktop/Android builds (Tauri, Capacitor) lack the DRM Spotify's in-page player needs.
 const native = !!(window.__TAURI_INTERNALS__ || window.Capacitor?.isNativePlatform?.());
 const connect = mobile || native;  // true: remote-control the Spotify app instead of playing in Crate
+// Android app (Capacitor): Spotify's login stalls inside the app's built-in browser, so sign-in opens in
+// Chrome (a Custom Tab) and Spotify sends you back with the crate://callback app link.
+const capacitor = !!window.Capacitor?.isNativePlatform?.();
+export const APP_LINK = 'crate://callback';
 // location.origin is "null" for app schemes like tauri://, so build it by hand.
-export const redirectUri = `${location.protocol}//${location.host}${location.pathname.replace(/index\.html$/, '')}`;
+export const redirectUri = capacitor ? APP_LINK
+  : `${location.protocol}//${location.host}${location.pathname.replace(/index\.html$/, '')}`;
+
+// Call a Capacitor plugin (Browser, App) without a bundler: use its proxy if present, else the raw bridge.
+export function capCall(plugin, method, opts = {}) {
+  const C = window.Capacitor;
+  const p = C?.Plugins?.[plugin];
+  if (p && typeof p[method] === 'function') return Promise.resolve(p[method](opts));
+  if (C?.nativePromise) return C.nativePromise(plugin, method, opts);
+  return Promise.reject(new Error(`${plugin} plugin unavailable`));
+}
+export function capListen(plugin, eventName, cb) {
+  const C = window.Capacitor;
+  const p = C?.Plugins?.[plugin];
+  if (p && typeof p.addListener === 'function') return p.addListener(eventName, cb);
+  if (C?.nativeCallback) return C.nativeCallback(plugin, 'addListener', { eventName }, cb);
+}
 
 let sdk, deviceId, sdkP, onEnded = () => {}, vol = 0.8;
 let snap = { position: 0, duration: 0, paused: true, at: 0, uri: null };
@@ -125,10 +145,24 @@ export const spotify = {
     const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
     localStorage.setItem(K.ver, verifier);
     const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-    location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    const url = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
       client_id: clientId.trim(), response_type: 'code', redirect_uri: redirectUri,
       code_challenge_method: 'S256', code_challenge: challenge, scope: SCOPES,
     });
+    if (capacitor) await capCall('Browser', 'open', { url, presentationStyle: 'popover' });
+    else location.href = url;
+  },
+  // Android app: finish sign-in from the crate://callback?code=… link Spotify sent us back with.
+  async finishFromLink(link) {
+    if (!link || !link.startsWith(APP_LINK)) return false;
+    const p = new URL(link.replace(/^crate:/, 'https:')).searchParams;
+    if (p.get('error')) throw new Error(`Spotify sign-in cancelled (${p.get('error')})`);
+    if (!p.get('code')) return false;
+    const ver = localStorage.getItem(K.ver);
+    if (!ver) return false;  // already used (links can arrive twice)
+    localStorage.removeItem(K.ver);
+    await tokenRequest({ grant_type: 'authorization_code', code: p.get('code'), redirect_uri: APP_LINK, code_verifier: ver });
+    return true;
   },
   // Called on page load: finishes sign-in if we just came back from Spotify.
   async handleRedirect() {

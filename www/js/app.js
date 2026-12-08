@@ -1,4 +1,4 @@
-import { spotify, redirectUri } from './providers/spotify.js';
+import { spotify, redirectUri, capCall, capListen } from './providers/spotify.js';
 import { youtube } from './providers/youtube.js';
 import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
@@ -535,10 +535,19 @@ addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { local.add(e.dataTransfer.files); toast(`${local.count()} local files ready`); showLocal(); } });
 
 /* ================= start ================= */
+const onSpotifyConnected = () => { toast('Spotify connected. Syncing your playlists…'); show('playlists'); syncSpotify(); };
 spotify.handleRedirect().then(ok => {
-  if (ok) { toast('Spotify connected. Syncing your playlists…'); show('playlists'); syncSpotify(); }
+  if (ok) onSpotifyConnected();
   else maybeSync();
 }).catch(e => { toast(e.message); show('services'); });
+// Android app: Spotify sign-in happens in Chrome and comes back through the crate://callback link.
+if (window.Capacitor?.isNativePlatform?.()) {
+  const fromLink = url => spotify.finishFromLink(url)
+    .then(ok => { if (ok) { capCall('Browser', 'close').catch(() => {}); onSpotifyConnected(); } })
+    .catch(e => { toast(e.message); show('services'); });
+  capListen('App', 'appUrlOpen', e => fromLink(e?.url));
+  capCall('App', 'getLaunchUrl').then(r => fromLink(r?.url)).catch(() => {});  // app was closed while signing in
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeSync(); });
 setInterval(maybeSync, 5 * 60 * 1000);
 renderResults(); setPlayIcon(true);

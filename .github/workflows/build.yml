@@ -91,6 +91,25 @@ jobs:
       - name: Create Android project
         run: npx cap add android
 
+      # Lets Spotify's sign-in (opened in Chrome) hand you back to Crate through crate://callback.
+      - name: Add the crate://callback app link
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          link = ('<intent-filter>'
+                  '<action android:name="android.intent.action.VIEW" />'
+                  '<category android:name="android.intent.category.DEFAULT" />'
+                  '<category android:name="android.intent.category.BROWSABLE" />'
+                  '<data android:scheme="crate" android:host="callback" />'
+                  '</intent-filter>')
+          assert '</activity>' in s, 'MainActivity not found'
+          s = s.replace('</activity>', link + '</activity>', 1)
+          open(p, 'w').write(s)
+          print('app link added')
+          PY
+          grep -c 'android:scheme="crate"' android/app/src/main/AndroidManifest.xml
+
       - name: App icon and splash
         continue-on-error: true
         run: >
