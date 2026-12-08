@@ -4,7 +4,7 @@ import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
-import { viz } from './viz.js';
+import { viz, STYLES } from './viz.js';
 
 /* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
@@ -203,7 +203,7 @@ function back() {
   return false;
 }
 
-/* ================= library view: list left, songs right ================= */
+/* ================= library view: wheel or list on the left, songs on the right ================= */
 function libItemHtml(c, on) {
   const n = c.tracks.length;
   const sub = c.type === 'album'
@@ -242,12 +242,13 @@ const W = { items: [], pos: 0, target: null, raf: 0, center: -1, settle: 0, foot
 const WH = 6;                                        // covers drawn on each side of the middle one
 const endless = () => W.items.length >= 7;           // short lists just stop at the ends
 const wmod = i => ((i % W.items.length) + W.items.length) % W.items.length;
+const wheelW = () => $('#wheel').clientWidth || 320;
 const clampPos = p => endless() ? p : Math.max(-0.35, Math.min(W.items.length - 0.65, p));
 function renderWheel(shown, empty, foot) {
   const wheel = $('#wheel'), cap = $('#wcap');
   cancelAnimationFrame(W.raf); W.raf = 0; W.target = null; clearTimeout(W.settle);
   W.items = shown; W.foot = foot; W.center = -1;
-  if (!shown.length) { wheel.innerHTML = ''; W.slots = []; cap.className = 'wcap alone'; cap.style.left = ''; cap.innerHTML = empty + foot; return; }
+  if (!shown.length) { wheel.innerHTML = ''; W.slots = []; cap.className = 'wcap alone'; cap.style.right = ''; cap.innerHTML = empty + foot; return; }
   cap.className = 'wcap';
   wheel.innerHTML = Array.from({ length: WH * 2 + 1 }, () => '<button class="wi" tabindex="-1"></button>').join('');
   W.slots = [...wheel.children];
@@ -259,7 +260,7 @@ function measureWheel() {
   const w = wheel.clientWidth || 320, h = wheel.clientHeight || 600;
   W.size = Math.round(Math.min(176, w * 0.46, h * 0.3)); W.step = W.size * 0.5; W.R = Math.max(240, h * 0.6); W.left = Math.round(w * 0.06);
   W.slots.forEach(el => { el.style.width = el.style.height = `${W.size}px`; });
-  $('#wcap').style.left = `${W.left + W.size + 16}px`;
+  $('#wcap').style.right = `${W.left + W.size + 16}px`;
 }
 function drawWheel() {
   const n = W.items.length; if (!n || !W.slots.length) return;
@@ -271,10 +272,10 @@ function drawWheel() {
     if (el._i !== i) { el._i = i; el.innerHTML = coverOf(W.items[i], true); el.setAttribute('aria-label', W.items[i].name); }
     const d = raw - W.pos, a = Math.abs(d);
     const th = Math.max(-1.5, Math.min(1.5, (d * W.step) / W.R));        // angle on the arc
-    const x = W.left + W.R * (1 - Math.cos(th));                          // further covers curve away to the right
+    const x = (wheelW() - W.left - W.size) - W.R * (1 - Math.cos(th));   // middle cover sits next to the songs; the rest curve away left
     const y = H / 2 + W.R * Math.sin(th) - W.size / 2;
     el.style.visibility = '';
-    el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) rotate(${(th * 24).toFixed(2)}deg) scale(${(1 - Math.min(a, 5) * 0.075).toFixed(3)})`;
+    el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) rotate(${(-th * 24).toFixed(2)}deg) scale(${(1 - Math.min(a, 5) * 0.075).toFixed(3)})`;
     el.style.opacity = String(Math.max(0, 1 - Math.max(0, a - 0.5) * 0.16).toFixed(3));
     el.style.zIndex = String(100 - Math.round(a * 10));
     el.classList.toggle('center', a < 0.5);
@@ -936,6 +937,7 @@ function renderServices() {
   $('#services').innerHTML = `
   <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
     <div class="seg">${modes.map(([m, l]) => `<button data-bg="${m}" class="${background.mode === m ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${background.mode === 'visual' ? `<label>Visualizer style</label><div class="seg">${STYLES.map(([v, l]) => `<button data-vstyle="${v}" class="${viz.style === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
     <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
   <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
@@ -962,6 +964,7 @@ function renderServices() {
     background.setMode(b.dataset.bg); if (b.dataset.bg === 'visual') viz.listen(); renderServices();
   });
   $('#bgPick').onclick = () => $('#photoIn').click();
+  $$('#services [data-vstyle]').forEach(b => b.onclick = () => { viz.setStyle(b.dataset.vstyle); renderServices(); });
   $('#bgDim').oninput = e => background.setDim(e.target.value / 100);
   $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id).catch(e => toast(e.message)); });
   $('#spOut')?.addEventListener('click', () => { spotify.logout(); renderServices(); });

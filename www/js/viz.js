@@ -1,11 +1,17 @@
-// Visualizer background: soft abstract shapes in the cover's colours that move with the music.
-// In the Windows app it listens to what the PC is playing (system audio loopback, analysed only, never recorded
-// or sent anywhere). Spotify's protected audio can't be listened to elsewhere, so on Android and the web it
-// breathes to a gentle steady pulse while a song plays.
+// Visualizer background: abstract shapes in the cover's colours that move with the music.
+// In the Windows app it listens to what the PC is playing (system audio loopback, only measured for the
+// animation, never recorded or sent anywhere). Spotify's protected audio can't be listened to elsewhere, so on
+// Android and the web it follows a gentle made-up beat while a song plays.
+// Styles: glow, rings, bars, horizon, orb, nebula.
 const root = document.documentElement;
-let canvas = null, g = null, active = false, raf = 0, playing = false;
-let analyser = null, data = null, stream = null, actx = null, asking = false;
-let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0;
+const KEY = 'crate.viz';
+export const STYLES = [['glow', 'Glow'], ['rings', 'Rings'], ['bars', 'Bars'], ['horizon', 'Horizon'], ['orb', 'Orb'], ['nebula', 'Nebula']];
+const demo = new URLSearchParams(location.search).get('vizdemo');   // preview helper: ?vizdemo=<style>
+let style = demo || (() => { try { return localStorage.getItem(KEY) || 'glow'; } catch { return 'glow'; } })();
+let canvas = null, g = null, active = false, raf = 0, playing = !!demo;
+let analyser = null, stream = null, actx = null, asking = false;
+const data = new Uint8Array(512);
+let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0, lastStyle = '';
 const lvl = { b: 0, m: 0, h: 0 };
 const sparks = [];
 const t0 = performance.now();
@@ -19,7 +25,9 @@ function rgb(str) {
   if (s[0] === '#') return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
   const m = s.match(/[\d.]+/g); return m ? m.slice(0, 3).map(Number) : [0, 0, 0];
 }
-const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+const lift = (c, k) => c.map(v => Math.min(255, v * k + 18));
+const mix = (a, b, u) => a.map((v, i) => v + (b[i] - v) * u);
 
 function readColors() {
   const cs = getComputedStyle(root);
@@ -31,6 +39,7 @@ function resize() {
   const s = 0.5;   // drawn at half size: softer edges and cheap to draw
   canvas.width = Math.max(2, Math.ceil(innerWidth * 1.12 * s));
   canvas.height = Math.max(2, Math.ceil(innerHeight * 1.12 * s));
+  lastStyle = '';
 }
 
 async function listen() {
@@ -45,7 +54,6 @@ async function listen() {
     const src = actx.createMediaStreamSource(new MediaStream([track]));
     analyser = actx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.75;
     src.connect(analyser);                                    // not connected to the speakers: no echo
-    data = new Uint8Array(analyser.frequencyBinCount);
     track.addEventListener('ended', release);
   } catch (e) {
     console.warn('Visualizer can\'t listen to this PC\'s audio:', e);
@@ -54,68 +62,43 @@ async function listen() {
 }
 function release() {
   stream?.getTracks().forEach(t => t.stop()); stream = null;
-  analyser = null; data = null;
+  analyser = null;
   actx?.close().catch(() => {}); actx = null;
 }
 
-function levels(t) {
-  let b, m, h;
-  if (analyser) {
-    analyser.getByteFrequencyData(data);
-    const avg = (a, z) => { let s = 0; for (let i = a; i < z; i++) s += data[i]; return s / ((z - a) * 255); };
-    b = avg(1, 6); m = avg(6, 48); h = avg(48, 160);          // ~45-280 Hz, 280 Hz-2 kHz, 2-7.5 kHz
-  } else {
-    const p = playing ? 1 : 0.3, beat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 1.9)), 8);
-    b = p * (0.28 + 0.32 * beat); m = p * (0.32 + 0.12 * Math.sin(t * 0.7)); h = p * (0.18 + 0.1 * Math.sin(t * 1.3 + 1));
+// Fill `data` with the current spectrum (real, or a made-up one that follows a steady beat).
+function spectrum(t) {
+  if (analyser) { analyser.getByteFrequencyData(data); return; }
+  const p = playing ? 1 : 0.25, beat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 1.9)), 6);
+  for (let i = 0; i < 200; i++) {
+    const shape = Math.exp(-i / 55) * 0.85 + 0.08;
+    const wob = 0.5 + 0.5 * Math.sin(t * 1.4 + i * 0.09) * Math.sin(t * 0.6 - i * 0.045);
+    const kick = i < 10 ? beat * 0.6 : i < 40 ? beat * 0.2 : 0;
+    data[i] = Math.min(255, 255 * p * (shape * (0.45 + 0.4 * wob) + kick));
   }
-  // quick to rise, slow to fall
+}
+const avg = (a, z) => { let s = 0; for (let i = a; i < z; i++) s += data[i]; return s / ((z - a) * 255); };
+function levels() {
+  const b = avg(1, 6), m = avg(6, 48), h = avg(48, 160);   // ~45-280 Hz, 280 Hz-2 kHz, 2-7.5 kHz
   for (const [k, v] of [['b', b], ['m', m], ['h', h]]) lvl[k] += (v - lvl[k]) * (v > lvl[k] ? 0.45 : 0.08);
   return lvl;
 }
+// smoothed value of the spectrum at position u (0..1 across bins lo..hi)
+const at = (u, lo = 1, hi = 150) => { const x = lo + u * (hi - lo), i = x | 0, f = x - i; return (data[i] * (1 - f) + data[i + 1] * f) / 255; };
 
-function frame(now) {
-  raf = requestAnimationFrame(frame);
-  if (document.hidden || !g) return;
-  if (now - colAt > 250) { colAt = now; readColors(); }
-  const t = (now - t0) / 1000, Wd = canvas.width, Ht = canvas.height, mn = Math.min(Wd, Ht);
-  const { b, m, h } = levels(t);
-
+const soft = (u, lo, hi) => { let s = 0; for (let k = -2; k <= 2; k++) s += at(Math.max(0, Math.min(1, u + k * 0.02)), lo, hi); return s / 5; };
+function clear(a = 1) {
   g.globalCompositeOperation = 'source-over';
-  g.fillStyle = rgba(bg, 1); g.fillRect(0, 0, Wd, Ht);
-  g.globalCompositeOperation = 'lighter';
-
-  // three slow, drifting glows that swell with the bass
-  for (let i = 0; i < 3; i++) {
-    const a = t * (0.045 + i * 0.018) + i * 2.1;
-    const x = Wd * (0.5 + 0.34 * Math.cos(a * 1.3 + i)), y = Ht * (0.5 + 0.3 * Math.sin(a));
-    const r = mn * (0.42 + 0.1 * i) * (1 + b * 0.6);
-    const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, rgba(cols[i], 0.5 + b * 0.35));
-    gr.addColorStop(0.55, rgba(cols[i], 0.16 + b * 0.12));
-    gr.addColorStop(1, rgba(cols[i], 0));
-    g.fillStyle = gr; g.fillRect(0, 0, Wd, Ht);
-  }
-
-  // flowing ribbons shaped by the music
-  g.lineCap = 'round';
-  for (let k = 0; k < 3; k++) {
-    const amp = Ht * (0.035 + m * 0.17) * (1 - k * 0.18), base = Ht * (0.56 + k * 0.08);
-    g.beginPath();
-    for (let s = 0; s <= 90; s++) {
-      const u = s / 90, x = u * Wd;
-      const f = data ? data[2 + Math.floor(u * 100)] / 255 : 0;
-      const y = base + Math.sin(u * 6.3 * (1 + k * 0.35) + t * (0.55 + k * 0.22)) * amp
-        + Math.sin(u * 17 - t * 1.2 + k) * amp * 0.3 - f * Ht * 0.09 * (1 - k * 0.25);
-      s ? g.lineTo(x, y) : g.moveTo(x, y);
-    }
-    g.lineWidth = Math.max(1.5, mn * (0.006 - k * 0.0012)) * (1 + m);
-    g.strokeStyle = rgba(cols[(k + 1) % 3].map(c => Math.min(255, c * 1.5)), 0.2 + m * 0.35);
-    g.stroke();
-  }
-
-  // sparks rise with the highs
+  g.fillStyle = rgba(bg, a); g.fillRect(0, 0, canvas.width, canvas.height);
+}
+function glowAt(x, y, r, c, a) {
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, rgba(c, a)); gr.addColorStop(0.55, rgba(c, a * 0.32)); gr.addColorStop(1, rgba(c, 0));
+  g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+function doSparks(Wd, Ht, mn, h, t, fromY = 0.55) {
   if (sparks.length < 140 && Math.random() < h * 1.4) {
-    sparks.push({ x: Math.random() * Wd, y: Ht * (0.55 + Math.random() * 0.45), v: (0.25 + Math.random()) * mn * 0.0035, r: mn * (0.003 + Math.random() * 0.005), life: 1 });
+    sparks.push({ x: Math.random() * Wd, y: Ht * (fromY + Math.random() * (1 - fromY)), v: (0.25 + Math.random()) * mn * 0.0035, r: mn * (0.003 + Math.random() * 0.005), life: 1 });
   }
   for (let i = sparks.length - 1; i >= 0; i--) {
     const p = sparks[i];
@@ -126,10 +109,159 @@ function frame(now) {
   }
 }
 
+const draw = {
+  // drifting glows, flowing ribbons, rising sparks
+  glow(t, Wd, Ht, mn, { b, m, h }) {
+    clear(); g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+      const a = t * (0.045 + i * 0.018) + i * 2.1;
+      glowAt(Wd * (0.5 + 0.34 * Math.cos(a * 1.3 + i)), Ht * (0.5 + 0.3 * Math.sin(a)), mn * (0.42 + 0.1 * i) * (1 + b * 0.6), cols[i], 0.5 + b * 0.35);
+    }
+    g.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const amp = Ht * (0.035 + m * 0.17) * (1 - k * 0.18), base = Ht * (0.56 + k * 0.08);
+      g.beginPath();
+      for (let s = 0; s <= 90; s++) {
+        const u = s / 90, x = u * Wd;
+        const y = base + Math.sin(u * 6.3 * (1 + k * 0.35) + t * (0.55 + k * 0.22)) * amp
+          + Math.sin(u * 17 - t * 1.2 + k) * amp * 0.3 - at(u, 2, 100) * Ht * 0.09 * (1 - k * 0.25);
+        s ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      g.lineWidth = Math.max(1.5, mn * (0.006 - k * 0.0012)) * (1 + m);
+      g.strokeStyle = rgba(lift(cols[(k + 1) % 3], 1.5), 0.2 + m * 0.35);
+      g.stroke();
+    }
+    doSparks(Wd, Ht, mn, h, t);
+  },
+
+  // circular sound waves rippling out from the middle
+  rings(t, Wd, Ht, mn, { b, m, h }) {
+    clear(); g.globalCompositeOperation = 'lighter';
+    const cx = Wd * 0.5, cy = Ht * 0.5;
+    glowAt(cx, cy, mn * (0.55 + b * 0.35), cols[0], 0.35 + b * 0.4);
+    for (let k = 0; k < 4; k++) {
+      const r0 = mn * (0.16 + k * 0.085) * (1 + b * 0.25), n = 160, rot = t * (0.08 - k * 0.03);
+      g.beginPath();
+      for (let s = 0; s <= n; s++) {
+        const u = s / n, sym = u < 0.5 ? u * 2 : (1 - u) * 2;          // mirrored so the ring closes smoothly
+        const r = r0 + soft(sym, 2 + k * 6, 90 + k * 20) * mn * (0.1 + k * 0.025) + Math.sin(u * Math.PI * 6 + t * 1.4 + k) * mn * 0.006;
+        const a = u * Math.PI * 2 + rot;
+        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+        s ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      g.closePath();
+      g.lineWidth = Math.max(1.2, mn * (0.007 - k * 0.0012));
+      g.strokeStyle = rgba(lift(cols[k % 3], 1.6), 0.55 - k * 0.1 + m * 0.2);
+      g.stroke();
+    }
+    doSparks(Wd, Ht, mn, h * 0.6, t, 0.3);
+  },
+
+  // soft frequency bars standing on a glassy floor
+  bars(t, Wd, Ht, mn, { b }) {
+    clear(); g.globalCompositeOperation = 'lighter';
+    glowAt(Wd * 0.5, Ht * 0.72, mn * (0.7 + b * 0.3), cols[0], 0.28 + b * 0.25);
+    const n = 48, gap = Wd / n, floor = Ht * 0.7, bw = gap * 0.56;
+    for (let i = 0; i < n; i++) {
+      const u = i / (n - 1), sym = Math.abs(u - 0.5) * 2;               // lows in the middle, highs at the edges
+      const v = at(sym, 1, 120), hgt = (0.02 + v * 0.42) * Ht;
+      const x = i * gap + (gap - bw) / 2, c = lift(mix(cols[0], cols[1], sym), 1.45);
+      const gr = g.createLinearGradient(0, floor - hgt, 0, floor);
+      gr.addColorStop(0, rgba(c, 0.15)); gr.addColorStop(1, rgba(c, 0.7));
+      g.fillStyle = gr; roundRect(x, floor - hgt, bw, hgt, bw / 2); g.fill();
+      const rf = g.createLinearGradient(0, floor, 0, floor + hgt * 0.5);  // reflection
+      rf.addColorStop(0, rgba(c, 0.22)); rf.addColorStop(1, rgba(c, 0));
+      g.fillStyle = rf; g.fillRect(x, floor + 2, bw, hgt * 0.5);
+    }
+  },
+
+  // layered hills that rise and fall with the music under a pulsing sun
+  horizon(t, Wd, Ht, mn, { b, m }) {
+    clear(); g.globalCompositeOperation = 'source-over';
+    const sky = g.createLinearGradient(0, 0, 0, Ht);
+    sky.addColorStop(0, rgba(mix(bg, cols[0], 0.35), 1)); sky.addColorStop(0.7, rgba(mix(bg, cols[1], 0.6), 1));
+    g.fillStyle = sky; g.fillRect(0, 0, Wd, Ht);
+    g.globalCompositeOperation = 'lighter';
+    glowAt(Wd * 0.66, Ht * 0.42, mn * (0.32 + b * 0.25), lift(cols[2], 1.4), 0.55 + b * 0.35);
+    g.globalCompositeOperation = 'source-over';
+    for (let k = 0; k < 4; k++) {
+      const base = Ht * (0.55 + k * 0.11), amp = Ht * (0.05 + k * 0.012), shade = 0.75 - k * 0.17;
+      g.beginPath(); g.moveTo(0, Ht);
+      for (let s = 0; s <= 80; s++) {
+        const u = s / 80, x = u * Wd;
+        const y = base - Math.sin(u * (4 + k) + k * 1.7 + t * 0.05 * (k + 1)) * amp - Math.sin(u * 13 + k * 3) * amp * 0.3
+          - at((u + k * 0.13) % 1, 2 + k * 10, 70 + k * 25) * Ht * (0.12 - k * 0.018);
+        g.lineTo(x, y);
+      }
+      g.lineTo(Wd, Ht); g.closePath();
+      g.fillStyle = rgba(mix(bg, cols[(k + 1) % 3], shade * 0.8), 1);
+      g.fill();
+    }
+  },
+
+  // one big shape that breathes and morphs with the sound
+  orb(t, Wd, Ht, mn, { b, m, h }) {
+    clear(); g.globalCompositeOperation = 'lighter';
+    const cx = Wd * 0.5, cy = Ht * 0.52;
+    for (let e = 2; e >= 0; e--) {                                       // two soft echoes behind the main shape
+      const r0 = mn * (0.24 + e * 0.05) * (1 + b * 0.3), n = 120;
+      g.beginPath();
+      for (let s = 0; s <= n; s++) {
+        const u = s / n, a = u * Math.PI * 2 + t * 0.1 * (e % 2 ? -1 : 1);
+        const wob = Math.sin(a * 3 + t * 0.9 + e) * 0.06 + Math.sin(a * 5 - t * 1.3) * 0.035;
+        const sym = u < 0.5 ? u * 2 : (1 - u) * 2;
+        const r = r0 * (1 + wob * (0.6 + m) + soft(sym, 2, 60) * 0.28);
+        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+        s ? g.lineTo(x, y) : g.moveTo(x, y);
+      }
+      g.closePath();
+      const gr = g.createRadialGradient(cx - r0 * 0.3, cy - r0 * 0.35, r0 * 0.1, cx, cy, r0 * 1.3);
+      gr.addColorStop(0, rgba(lift(cols[e % 3], 1.7), e ? 0.16 : 0.75 + b * 0.25));
+      gr.addColorStop(1, rgba(lift(cols[(e + 1) % 3], 1.2), e ? 0.05 : 0.28));
+      g.fillStyle = gr; g.fill();
+    }
+    doSparks(Wd, Ht, mn, h * 0.7, t, 0.2);
+  },
+
+  // a slow cloud of particles swirling with the music, leaving soft trails
+  nebula(t, Wd, Ht, mn, { b, m, h }) {
+    if (lastStyle !== 'nebula') { clear(); motes.length = 0; }
+    clear(0.1); g.globalCompositeOperation = 'lighter';
+    glowAt(Wd * 0.35, Ht * 0.4, mn * 0.6, cols[0], 0.012 + b * 0.02); glowAt(Wd * 0.7, Ht * 0.65, mn * 0.55, cols[2], 0.01 + b * 0.018);   // trails build up, so keep these faint
+    while (motes.length < 360) motes.push({ x: Math.random() * Wd, y: Math.random() * Ht, c: motes.length % 3, s: 0.5 + Math.random() });
+    const sp = mn * 0.0016 * (0.4 + m * 2.2);
+    for (const p of motes) {
+      const a = Math.sin(p.x / Wd * 3.1 + t * 0.15) * 2.2 + Math.cos(p.y / Ht * 2.7 - t * 0.12) * 2.2 + p.c;
+      p.x += Math.cos(a) * sp * p.s; p.y += Math.sin(a) * sp * p.s;
+      if (p.x < 0) p.x += Wd; if (p.x > Wd) p.x -= Wd; if (p.y < 0) p.y += Ht; if (p.y > Ht) p.y -= Ht;
+      g.fillStyle = rgba(lift(cols[p.c], 1.6), 0.05 + b * 0.12);
+      g.beginPath(); g.arc(p.x, p.y, mn * 0.0022 * p.s * (1 + b), 0, Math.PI * 2); g.fill();
+    }
+    glowAt(Wd * 0.5, Ht * 0.5, mn * (0.5 + b * 0.3), cols[1], 0.008 + b * 0.015);
+  },
+};
+const motes = [];
+function roundRect(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2); g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.arcTo(x, y, x + r, y, r); g.closePath();
+}
+
+function frame(now) {
+  raf = requestAnimationFrame(frame);
+  if (document.hidden || !g) return;
+  if (now - colAt > 250) { colAt = now; readColors(); }
+  const t = (now - t0) / 1000;
+  spectrum(t);
+  (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), levels());
+  lastStyle = style;
+}
+
 export const viz = {
   canHear,
+  get style() { return style; },
   get hearing() { return !!analyser; },
-  setPlaying(p) { playing = !!p; },
+  setStyle(s) { if (!draw[s]) return; style = s; sparks.length = 0; try { localStorage.setItem(KEY, s); } catch {} },
+  setPlaying(p) { if (!demo) playing = !!p; },
   // Turn on/off with the background mode. Listening needs a click first (browser rule), see listen().
   setActive(on) {
     active = !!on;
