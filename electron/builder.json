@@ -2,14 +2,15 @@
   "appId": "app.crate.player",
   "productName": "Crate",
   "copyright": "Crate",
-  "directories": { "output": "dist-electron", "app": "electron-app", "buildResources": "assets" },
+  "directories": { "output": "../dist-electron" },
+  "files": ["electron/**/*", "www/**/*", "package.json", "!www/**/*.wav"],
   "asar": false,
   "npmRebuild": false,
   "electronDownload": { "mirror": "https://github.com/castlabs/electron-releases/releases/download/" },
-  "afterPack": "electron/after-pack.js",
+  "afterPack": "after-pack.js",
   "win": {
     "target": [{ "target": "nsis", "arch": ["x64"] }],
-    "icon": "assets/logo.png"
+    "icon": "logo.png"
   },
   "nsis": {
     "oneClick": true,

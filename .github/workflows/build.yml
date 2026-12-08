@@ -103,11 +103,15 @@ jobs:
           ver="${tag#v}"
           echo "castLabs Electron $ver"
           # Stage just what the Windows app needs (no Android/Linux tooling)
+          # Stage a self-contained project with no dependencies (the repo's package.json lists Android tooling)
           mkdir -p electron-app/electron
           cp -r www electron-app/www
           cp electron/main.js electron-app/electron/
+          cp electron/builder.json electron/after-pack.js electron-app/
+          cp assets/logo.png electron-app/logo.png
           printf '{"name":"crate","productName":"Crate","version":"1.0.0","description":"Crate music player","author":"Crate","main":"electron/main.js"}' > electron-app/package.json
-          npx --yes electron-builder@26 --win --config electron/builder.json -c.electronVersion="$ver" --publish never
+          cd electron-app
+          npx --yes electron-builder@26 --win --config builder.json -c.electronVersion="$ver" --publish never
 
       - name: Collect installer
         shell: bash
