@@ -393,6 +393,18 @@ export const spotify = {
     const playOn = id => api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
     try { await playOn(dev); }
     catch (e) {
+      if (mode === 'connect' && e.status === 403 && /restriction/i.test(e.message)) {
+        // The Spotify app refused to switch songs from where it is. Hand playback to it, pause, then ask again.
+        for (const step of [
+          () => api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [dev], play: false }) }),
+          () => api(`/me/player/pause?device_id=${dev}`, { method: 'PUT' }),
+        ]) {
+          await step().catch(() => {});
+          await new Promise(r => setTimeout(r, 700));
+          try { await playOn(dev); return; } catch (e2) { if (!(e2.status === 403 && /restriction/i.test(e2.message))) throw e2; }
+        }
+        throw new Error('The Spotify app won\'t let Crate change songs from here. Finish the Spotify setup in Settings → Spotify so Crate can talk to the app directly.');
+      }
       if (mode !== 'connect' || e.status !== 404) throw e;
       // The Spotify app is listed but asleep. Wake it (on Android, open it), hand playback to it, try again.
       if (capacitor) {
