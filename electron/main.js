@@ -12,7 +12,7 @@ const PORTS = [43117, 43118, 43119];
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
-  '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 };
 
 // A music app should be allowed to start audio: Spotify's player starts a moment after your click, which
