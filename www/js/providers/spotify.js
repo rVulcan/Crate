@@ -196,7 +196,21 @@ async function findDevice() {
   const { devices = [] } = await api('/me/player/devices');
   const usable = devices.filter(x => !x.is_restricted && x.name !== 'Crate');
   const here = usable.filter(x => x.type === (mobile ? 'Smartphone' : 'Computer'));
+  // On the phone app, only ever use this phone's Spotify app (never send music to a PC or speaker).
+  if (capacitor) return here.find(x => x.is_active) || here[0];
   return here.find(x => x.is_active) || here[0] || usable.find(x => x.is_active) || usable[0];
+}
+async function verifySwitched(t, dev, playOn, tries = 2) {
+  if (current !== t || mode !== 'connect') return;
+  try {
+    const st = await api('/me/player');
+    const it = st?.item;
+    const ours = it && (it.uri === t.uri || it.linked_from?.uri === t.uri || it.name === t.title);
+    if (ours && st.is_playing) return;
+    await api(`/me/player/pause?device_id=${dev}`, { method: 'PUT' }).catch(() => {});
+    await playOn(dev);
+    if (tries > 1) setTimeout(() => verifySwitched(t, dev, playOn, tries - 1), 1800);
+  } catch (e) { console.warn('Spotify switch check failed', e); }
 }
 async function connectDevice() {
   let d = await findDevice();
@@ -391,6 +405,10 @@ export const spotify = {
     playingUri = t.uri; startedAt = Date.now(); sawOurs = false;
     snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
     const playOn = id => api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
+    // The Spotify phone app sometimes accepts a new song but keeps playing the old one until it's paused,
+    // so pause it first, then check a moment later that it really switched.
+    if (mode === 'connect' && capacitor) await api(`/me/player/pause?device_id=${dev}`, { method: 'PUT' }).catch(() => {});
+    if (mode === 'connect') setTimeout(() => verifySwitched(t, dev, playOn), 1800);
     try { await playOn(dev); }
     catch (e) {
       if (mode === 'connect' && e.status === 403 && /restriction/i.test(e.message)) {
