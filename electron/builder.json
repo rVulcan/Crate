@@ -5,7 +5,7 @@
   "directories": { "output": "dist-electron", "app": "electron-app", "buildResources": "assets" },
   "asar": false,
   "npmRebuild": false,
-  "electronDownload": { "mirror": "https://github.com/castlabs/electron-releases/releases/download/v" },
+  "electronDownload": { "mirror": "https://github.com/castlabs/electron-releases/releases/download/" },
   "afterPack": "electron/after-pack.js",
   "win": {
     "target": [{ "target": "nsis", "arch": ["x64"] }],
