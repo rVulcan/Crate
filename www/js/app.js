@@ -3,13 +3,19 @@ import { youtube } from './providers/youtube.js';
 import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
 import { subsonic } from './providers/subsonic.js';
+import { jellyfin } from './providers/jellyfin.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
 
 /* ================= basics ================= */
-const P = { spotify, youtube, apple, subsonic, local };
-const ORDER = ['spotify', 'subsonic', 'youtube', 'apple', 'local'];
+const P = { spotify, youtube, apple, subsonic, jellyfin, local };
+const ORDER = ['spotify', 'subsonic', 'jellyfin', 'youtube', 'apple', 'local'];
+// Your own servers. Each gets the same Services card: address, username, password, Copy playlists, Disconnect.
+const SERVERS = [
+  { p: subsonic, k: 'ss', from: 'your music server', ph: 'http://192.168.1.20:4533' },
+  { p: jellyfin, k: 'jf', from: 'Jellyfin', ph: 'http://192.168.1.20:8096' },
+];
 // Fingerprint of the key every Android build is signed with (needed once in Spotify's developer dashboard).
 const ANDROID_SHA1 = '40:5B:4A:5C:1F:10:F9:61:76:DA:49:9B:D4:4C:90:96:8E:26:F8:7B';
 const $ = s => document.querySelector(s);
@@ -132,7 +138,8 @@ function markLiked(t) {
 
 /* ================= library data ================= */
 const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
-const srcDot = c => isSpotifyList(c) ? dot('spotify') : c.source === 'subsonic' ? dot('subsonic') : '';
+const serverOf = c => SERVERS.find(x => x.p.id === c.source);
+const srcDot = c => isSpotifyList(c) ? dot('spotify') : serverOf(c) ? dot(c.source) : '';
 function visibleTracks(p) {
   const h = S.hidden.tracks[p.id];
   if (!h?.length) return p.tracks;
@@ -420,7 +427,7 @@ function renderLibMain(anim, from) {
     });
   } else {
     hero = heroHtml({
-      cover: coverOf(c, true), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.source === 'subsonic' ? `${dot('subsonic')}From your music server` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
+      cover: coverOf(c, true), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : serverOf(c) ? `${dot(c.source)}From ${serverOf(c).from}` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
       sub: `${c.builtin ? '' : `by ${esc(c.by || 'You')} · `}${count}`,
       buttons: playBtns(`<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn: `<button class="back m" data-libback>${I.back}Playlists</button>`,
@@ -518,7 +525,7 @@ async function loadPage(p) {
   // No artist pages for this source (YouTube, your files, older saved songs): build one from what's available.
   const name = p.name || '';
   if (p.provider === 'local') return { provider: 'local', name, tracks: local.all().filter(t => t.artist.toLowerCase() === name.toLowerCase()), note: 'Songs from your files' };
-  for (const prov of [p.provider, 'spotify', 'subsonic', 'apple']) {   // find the artist on a service that has artist pages
+  for (const prov of [p.provider, 'spotify', 'subsonic', 'jellyfin', 'apple']) {   // find the artist on a service that has artist pages
     if (!P[prov]?.artist || !P[prov].ready()) continue;
     const r = await P[prov].searchAll(name).catch(() => null);
     const a = r?.artists?.find(x => x.name.toLowerCase() === name.toLowerCase()) || r?.artists?.[0];
@@ -940,6 +947,46 @@ function syncSpotify({ quiet = false } = {}) {
   return syncing;
 }
 
+/* ================= your own servers ================= */
+function serverCard({ p, k, ph }) {
+  const i = p.info();
+  return `<div class="set"><h3>${dot(p.id)}${p.name}</h3>${p.ready() ? '<span class="status ok">Connected</span>' : '<span class="status">Not connected</span>'}<p>${p.blurb}</p>
+    ${i ? `<p>Connected to <code>${esc(i.url)}</code> as <b>${esc(i.user)}</b>${i.server ? ` (${esc(i.server)})` : ''}.</p>
+    <p>Copy your server's playlists into Crate. Copying again refreshes them.</p>
+    <div class="row2"><button class="btn" id="${k}Lists">Copy playlists</button><button class="btn alt" id="${k}Out">Disconnect</button></div>` : `
+    <label for="${k}Url">Server address</label>
+    <input type="text" id="${k}Url" placeholder="${ph}" spellcheck="false" autocapitalize="off">
+    <label for="${k}User">Username</label>
+    <input type="text" id="${k}User" spellcheck="false" autocapitalize="off" autocomplete="username">
+    <label for="${k}Pass">Password</label>
+    <input type="password" id="${k}Pass" autocomplete="current-password">
+    <button class="btn" id="${k}In">Connect server</button>`}</div>`;
+}
+function bindServer({ p, k }) {
+  $(`#${k}In`)?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    try { const srv = await p.connect($(`#${k}Url`).value, $(`#${k}User`).value, $(`#${k}Pass`).value); toast(`${p.name} connected${srv ? ` (${srv})` : ''}`); renderServices(); }
+    catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $(`#${k}Lists`)?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    try {
+      const lists = await p.playlists();
+      const fresh = new Map(lists.map(l => [l.id, l]));
+      const next = [];
+      for (const x of S.playlists) {
+        if (x.source !== p.id) next.push(x);
+        else if (fresh.has(x.id)) { next.push(fresh.get(x.id)); fresh.delete(x.id); }
+      }
+      next.push(...fresh.values());
+      S.playlists = next; savePl(); refreshLibrary();
+      toast(lists.length ? `Copied ${lists.length} playlist${lists.length === 1 ? '' : 's'} from ${p.name}` : `${p.name} has no playlists`);
+    } catch (err) { toast(err.message); }
+    finally { e.target.disabled = false; }
+  });
+  $(`#${k}Out`)?.addEventListener('click', () => { p.disconnect(); toast(`${p.name} disconnected`); renderServices(); });
+}
+
 /* ================= settings ================= */
 function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
@@ -960,17 +1007,7 @@ function renderServices() {
     <input type="text" id="spId" value="${esc(spotify.getClient())}" placeholder="32-character Client ID" spellcheck="false">
     <p>Add this exact Redirect URI to your Spotify app: <code>${esc(redirectUri)}</code></p>
     <button class="btn" id="spIn">Connect Spotify</button>`}</div>
-  <div class="set"><h3>${dot('subsonic')}Music server</h3>${st(subsonic.ready())}<p>${subsonic.blurb}</p>
-    ${subsonic.ready() ? `<p>Connected to <code>${esc(subsonic.info().url)}</code> as <b>${esc(subsonic.info().user)}</b>${subsonic.info().server ? ` (${esc(subsonic.info().server)})` : ''}.</p>
-    <p>Copy your server's playlists into Crate. Copying again refreshes them.</p>
-    <div class="row2"><button class="btn" id="ssLists">Copy playlists</button><button class="btn alt" id="ssOut">Disconnect</button></div>` : `
-    <label for="ssUrl">Server address</label>
-    <input type="text" id="ssUrl" placeholder="http://192.168.1.20:4533" spellcheck="false" autocapitalize="off">
-    <label for="ssUser">Username</label>
-    <input type="text" id="ssUser" spellcheck="false" autocapitalize="off" autocomplete="username">
-    <label for="ssPass">Password</label>
-    <input type="password" id="ssPass" autocomplete="current-password">
-    <button class="btn" id="ssIn">Connect server</button>`}</div>
+  ${SERVERS.map(serverCard).join('')}
   <div class="set"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
     <label for="ytKey">YouTube Data API v3 key</label>
     <input type="text" id="ytKey" value="${esc(youtube.getKey())}" placeholder="AIza…" spellcheck="false">
@@ -997,28 +1034,7 @@ function renderServices() {
     e.target.disabled = false;
   });
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
-  $('#ssIn')?.addEventListener('click', async e => {
-    e.target.disabled = true;
-    try { const srv = await subsonic.connect($('#ssUrl').value, $('#ssUser').value, $('#ssPass').value); toast(`Music server connected${srv ? ` (${srv})` : ''}`); renderServices(); }
-    catch (err) { toast(err.message); e.target.disabled = false; }
-  });
-  $('#ssLists')?.addEventListener('click', async e => {
-    e.target.disabled = true;
-    try {
-      const lists = await subsonic.playlists();
-      const fresh = new Map(lists.map(l => [l.id, l]));
-      const next = [];
-      for (const p of S.playlists) {
-        if (p.source !== 'subsonic') next.push(p);
-        else if (fresh.has(p.id)) { next.push(fresh.get(p.id)); fresh.delete(p.id); }
-      }
-      next.push(...fresh.values());
-      S.playlists = next; savePl(); refreshLibrary();
-      toast(lists.length ? `Copied ${lists.length} playlist${lists.length === 1 ? '' : 's'} from your music server` : 'Your music server has no playlists');
-    } catch (err) { toast(err.message); }
-    finally { e.target.disabled = false; }
-  });
-  $('#ssOut')?.addEventListener('click', () => { subsonic.disconnect(); toast('Music server disconnected'); renderServices(); });
+  SERVERS.forEach(bindServer);
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();

@@ -8,7 +8,7 @@
   --bg:#121214; --panel:#1b1b1e; --soft:rgba(255,255,255,.08); --softer:rgba(255,255,255,.05); --ink:#f3f2ef; --mute:rgba(243,242,239,.62); --line:rgba(255,255,255,.1);
   --accent:#f3f2ef; --accent-ink:#121214; --prog:#f3f2ef;
   --glass:rgba(18,18,22,.72); --veilc:14,14,16;
-  --spotify:#1db954; --youtube:#ff3b30; --apple:#fc3c78; --local:#8b87ff; --subsonic:#f2a33a;
+  --spotify:#1db954; --youtube:#ff3b30; --apple:#fc3c78; --local:#8b87ff; --subsonic:#f2a33a; --jellyfin:#aa5cc3;
   --r:12px; --bar:70px; --top:64px; --dim:.45;
   transition:--c1 1.6s ease,--c2 1.6s ease,--c3 1.6s ease;
 }
