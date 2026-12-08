@@ -29,6 +29,11 @@ To rebuild without changing anything, go to **Actions → Build apps → Run wor
 - **Backgrounds:** Mountains or Album colors (both tinted by the current song), your own photo, or plain, with a dim slider (Settings)
 - **Remove things:** every song, playlist and album has a ⋯ menu with Remove (with Undo). Crate remembers removals so Spotify sync doesn't bring them back; restore them under Settings → Library. Auto-sync can be turned off
 
+## Spotify without opening Spotify
+- **Android:** Crate uses Spotify's official App Remote SDK to start the Spotify app in the background and control it. Spotify must be installed and signed in (Premium), but you never have to open it. One-time setup in your Spotify developer app → Settings → Edit: tick **Android**, add package `app.crate.player` and SHA1 `40:5B:4A:5C:1F:10:F9:61:76:DA:49:9B:D4:4C:90:96:8E:26:F8:7B`.
+- **Windows:** the Electron build tries to play Spotify **inside Crate** with Spotify's Web Playback SDK (Widevine). If Spotify refuses the licence, Crate automatically falls back to controlling the Spotify desktop app. If that happens, a free castLabs EVS account (secrets `EVS_ACCOUNT_NAME` / `EVS_PASSWD`) lets the build sign the app for Widevine VMP, which may fix it.
+- **Linux:** controls the Spotify desktop app.
+
 ## Services in the apps
 
 - **Apple previews and local files** work exactly as before, including offline for local files.
@@ -42,7 +47,7 @@ Each app has its own return address. Open **Services** in the app; the Spotify c
 | App | Redirect URI |
 |---|---|
 | Android | `crate://callback` (sign-in opens in Chrome, then returns to Crate) |
-| Windows | `https://tauri.localhost/` |
+| Windows | `crate://app/` |
 | Linux | `tauri://localhost/` |
 
 You can add all three to the same Spotify developer app. On Android, sign-in happens in Chrome, so any Spotify login method works. On desktop, sign in with your Spotify email and password ("Continue with Google" is blocked inside apps by Google).

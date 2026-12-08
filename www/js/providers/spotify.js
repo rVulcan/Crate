@@ -1,12 +1,11 @@
-// Spotify: sign in with your own app's Client ID (PKCE, no secret needed).
-// Desktop: plays inside Crate via the Web Playback SDK (Premium).
-// Android: Spotify's SDK doesn't run in mobile browsers, so Crate remote-controls the Spotify app on your phone.
+// Spotify: sign in with your own app's Client ID (PKCE, no secret needed). Playback needs Premium.
+// Three ways to play, picked automatically:
+//  - 'remote'  Android app: Spotify's App Remote SDK starts the Spotify app in the background and controls it
+//  - 'sdk'     Desktop: Spotify's Web Playback SDK plays inside Crate (needs Widevine DRM, e.g. the Electron build)
+//  - 'connect' Fallback: control a running Spotify app through the Web API
 const K = { id: 'crate.spotify.client', tok: 'crate.spotify.token', ver: 'crate.spotify.verifier' };
 const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative';
 const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-// Installed desktop/Android builds (Tauri, Capacitor) lack the DRM Spotify's in-page player needs.
-const native = !!(window.__TAURI_INTERNALS__ || window.Capacitor?.isNativePlatform?.());
-const connect = mobile || native;  // true: remote-control the Spotify app instead of playing in Crate
 // Android app (Capacitor): Spotify's login stalls inside the app's built-in browser, so sign-in opens in
 // Chrome (a Custom Tab) and Spotify sends you back with the crate://callback app link.
 const capacitor = !!window.Capacitor?.isNativePlatform?.();
@@ -31,6 +30,9 @@ export function capListen(plugin, eventName, cb) {
 }
 
 let sdk, deviceId, sdkP, onEnded = () => {}, vol = 0.8;
+let mode = null, current = null, sdkBroken = false, remoteListening = false, remoteMissing = false;
+// Tauri (Linux) webviews have no Widevine, so skip straight to controlling the Spotify app there.
+const sdkPossible = () => !mobile && !capacitor && !window.__TAURI_INTERNALS__ && !sdkBroken;
 let snap = { position: 0, duration: 0, paused: true, at: 0, uri: null };
 let playingUri = null, startedAt = 0, poll;
 
@@ -79,11 +81,13 @@ function loadSdk() {
       sdk.addListener('initialization_error', ({ message }) => reject(new Error(message)));
       sdk.addListener('authentication_error', ({ message }) => reject(new Error(message)));
       sdk.addListener('account_error', () => reject(new Error('Spotify playback needs a Premium account.')));
+      // Licence/DRM failures show up here: switch to controlling the Spotify app and retry the song.
+      sdk.addListener('playback_error', ({ message }) => { if (mode === 'sdk' && current) fallBack(message); });
       sdk.addListener('player_state_changed', s => {
         if (!s) return;
         const was = snap;
         snap = { position: s.position, duration: s.duration, paused: s.paused, at: Date.now(), uri: s.track_window.current_track?.uri };
-        if (playingUri && Date.now() - startedAt > 2500 && s.paused && s.position === 0 && !was.paused) { playingUri = null; onEnded(); }
+        if (mode === 'sdk' && playingUri && Date.now() - startedAt > 2500 && s.paused && s.position === 0 && !was.paused) { playingUri = null; onEnded(); }
       });
       sdk.connect();
     };
@@ -94,9 +98,41 @@ function loadSdk() {
       s.onerror = () => reject(new Error('Could not load the Spotify player'));
       document.head.append(s);
     }
-    setTimeout(() => reject(new Error('Spotify player timed out. Is this a Premium account?')), 15000);
+    setTimeout(() => reject(new Error('Spotify player timed out. Is this a Premium account?')), 10000);
   }).catch(e => { sdkP = null; throw e; });
   return sdkP;
+}
+
+// Android: Spotify App Remote (native add-on). Wakes the Spotify app in the background; no need to open it.
+function onRemoteState(st) {
+  if (!st) return;
+  const was = snap;
+  snap = { position: st.position || 0, duration: st.duration || snap.duration, paused: !!st.paused, at: Date.now(), uri: st.uri };
+  if (mode !== 'remote' || !playingUri || Date.now() - startedAt < 2500) return;
+  if (st.uri !== playingUri || (st.paused && !st.position && !was.paused)) {   // song finished (or Spotify moved on)
+    playingUri = null; capCall('SpotifyRemote', 'pause').catch(() => {}); onEnded();
+  }
+}
+async function useRemote() {
+  if (!capacitor || remoteMissing) return false;
+  try {
+    await capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK });
+    if (!remoteListening) { capListen('SpotifyRemote', 'playerState', onRemoteState); remoteListening = true; }
+    return true;
+  } catch (e) {
+    const m = String(e?.message || e);
+    if (/not implemented|unavailable|not found/i.test(m)) { remoteMissing = true; return false; }
+    if (/not installed|CouldNotFindSpotifyApp/i.test(m)) throw new Error('Install the Spotify app (signed in with Premium) so Crate can play Spotify songs.');
+    if (/UserNotAuthorized|AUTHENTICATION|authoriz/i.test(m)) throw new Error('Spotify blocked Crate. In your Spotify developer app, add the Android package app.crate.player with Crate\'s SHA1 fingerprint (see Settings).');
+    throw new Error(`Couldn't reach the Spotify app: ${m}`);
+  }
+}
+// Desktop: in-app player failed (no DRM / licence refused) -> control the Spotify app instead, once per session.
+async function fallBack(why) {
+  sdkBroken = true;
+  window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Spotify can\'t play inside Crate here, so Crate is controlling the Spotify app instead.' }));
+  console.warn('Spotify in-app player unavailable:', why);
+  if (current) await spotify.play(current).catch(e => window.dispatchEvent(new CustomEvent('crate:error', { detail: e.message })));
 }
 
 // Android / Connect mode: poll the Spotify app's state.
@@ -109,7 +145,7 @@ function startPoll() {
       const was = snap;
       snap = { position: s.progress_ms, duration: s.item.duration_ms, paused: !s.is_playing, at: Date.now(), uri: s.item.uri };
       const finished = s.item.uri !== playingUri || (!s.is_playing && s.progress_ms === 0 && !was.paused);
-      if (playingUri && Date.now() - startedAt > 4000 && finished) { playingUri = null; api('/me/player/pause', { method: 'PUT' }).catch(() => {}); onEnded(); }
+      if (mode === 'connect' && playingUri && Date.now() - startedAt > 4000 && finished) { playingUri = null; api('/me/player/pause', { method: 'PUT' }).catch(() => {}); onEnded(); }
     } catch {}
   }, 1500);
 }
@@ -143,10 +179,13 @@ const toArtist = a => ({ provider: 'spotify', id: a.id, name: a.name, art: imgs(
 
 export const spotify = {
   id: 'spotify', name: 'Spotify', color: 'var(--spotify)',
-  blurb: connect
-    ? `Search Spotify here; songs play through the Spotify app on this ${mobile ? 'phone' : 'computer'}, which Crate controls. Keep Spotify open in the background. Needs Premium.`
+  blurb: capacitor
+    ? 'Search and play Spotify in Crate. Crate starts the Spotify app in the background and controls it, so you don\'t need to open it (it must be installed). Needs Premium.'
+    : !mobile && !sdkBroken
+    ? 'Search and play Spotify inside Crate. If this computer can\'t play it directly, Crate controls the Spotify app instead. Needs Premium.'
     : 'Search and play Spotify inside Crate. Needs Spotify Premium and your own free Spotify developer app.',
-  mobile, connect,
+  mobile,
+  get connect() { return mode ? mode !== 'sdk' : !sdkPossible(); },
   ready: () => !!tokenData(),
   getClient: () => localStorage.getItem(K.id) || '',
   setEnded(fn) { onEnded = fn; },
@@ -257,18 +296,41 @@ export const spotify = {
   },
 
   async play(t) {
+    current = t;
     let dev;
-    if (connect) { dev = await connectDevice(); startPoll(); }
-    else { await loadSdk(); dev = deviceId; sdk.activateElement?.(); }
+    clearInterval(poll);
+    if (await useRemote()) {
+      mode = 'remote';
+      playingUri = t.uri; startedAt = Date.now();
+      snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
+      return capCall('SpotifyRemote', 'play', { uri: t.uri });
+    }
+    if (sdkPossible()) {
+      try { await loadSdk(); dev = deviceId; sdk.activateElement?.(); mode = 'sdk'; }
+      catch (e) { sdkBroken = true; console.warn('Spotify in-app player unavailable:', e.message); }
+    }
+    if (mode !== 'sdk' || sdkBroken) { mode = 'connect'; dev = await connectDevice(); startPoll(); }
     playingUri = t.uri; startedAt = Date.now();
     snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
     await api(`/me/player/play?device_id=${dev}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
   },
-  pause() { snap.paused = true; return connect ? api('/me/player/pause', { method: 'PUT' }) : sdk?.pause(); },
-  resume() { snap.paused = false; snap.at = Date.now(); return connect ? api('/me/player/play', { method: 'PUT' }) : sdk?.resume(); },
-  seek(ms) { snap.position = ms; snap.at = Date.now(); return connect ? api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' }) : sdk?.seek(ms); },
-  stop() { playingUri = null; clearInterval(poll); if (!snap.paused) this.pause()?.catch?.(() => {}); snap.paused = true; },
-  setVolume(v) { vol = v; if (!connect) sdk?.setVolume(v); },
+  pause() {
+    snap.paused = true;
+    if (mode === 'remote') return capCall('SpotifyRemote', 'pause');
+    return mode === 'sdk' ? sdk?.pause() : api('/me/player/pause', { method: 'PUT' });
+  },
+  resume() {
+    snap.paused = false; snap.at = Date.now();
+    if (mode === 'remote') return capCall('SpotifyRemote', 'resume');
+    return mode === 'sdk' ? sdk?.resume() : api('/me/player/play', { method: 'PUT' });
+  },
+  seek(ms) {
+    snap.position = ms; snap.at = Date.now();
+    if (mode === 'remote') return capCall('SpotifyRemote', 'seek', { position: Math.round(ms) });
+    return mode === 'sdk' ? sdk?.seek(ms) : api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' });
+  },
+  stop() { playingUri = null; current = null; clearInterval(poll); if (!snap.paused) Promise.resolve(this.pause()).catch(() => {}); snap.paused = true; },
+  setVolume(v) { vol = v; if (mode === 'sdk') sdk?.setVolume(v); },
   state() {
     const pos = snap.paused ? snap.position : snap.position + (Date.now() - snap.at);
     return { position: Math.min(pos, snap.duration || pos), duration: snap.duration, paused: snap.paused };

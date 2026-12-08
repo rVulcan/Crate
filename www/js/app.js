@@ -8,6 +8,8 @@ import { background } from './bg.js';
 /* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
 const ORDER = ['spotify', 'youtube', 'apple', 'local'];
+// Fingerprint of the key every Android build is signed with (needed once in Spotify's developer dashboard).
+const ANDROID_SHA1 = '40:5B:4A:5C:1F:10:F9:61:76:DA:49:9B:D4:4C:90:96:8E:26:F8:7B';
 const $ = s => document.querySelector(s);
 const $$ = s => document.querySelectorAll(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,6 +52,7 @@ function toast(msg, undo) {
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 3800);
 }
 window.addEventListener('crate:error', e => { toast(e.detail); next(); });
+window.addEventListener('crate:info', e => toast(e.detail));
 
 /* ================= small html pieces ================= */
 const I = {
@@ -614,7 +617,10 @@ async function playIndex(i) {
   S.index = i; S.cur = t; curProvider = P[t.provider];
   saveQ(); renderNow(); markCurrent();
   if (S.view === 'queue') renderQueue();
-  try { curProvider.setVolume?.(S.volume); await curProvider.play(t); }
+  try {
+    curProvider.setVolume?.(S.volume); await curProvider.play(t);
+    if (t.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
+  }
   catch (err) { toast(err.message || 'Could not play that track'); setPlayIcon(true); }
 }
 function next(auto) {
@@ -680,7 +686,7 @@ function renderNow() {
   $('#art').classList.toggle('blank', !t.art || isYt);
   $('#nowTitle').innerHTML = t.album ? `<button data-now="album">${esc(t.title)}</button>` : esc(t.title);
   $('#nowArtist').innerHTML = `<button data-now="artist">${esc(t.artist)}</button>${t.album ? ` · <button data-now="album">${esc(t.album)}</button>` : ''}`;
-  $('#nowSvc').innerHTML = `${dot(t.provider)}${esc(P[t.provider].name)}${t.provider === 'spotify' && spotify.connect ? ' · playing in the Spotify app' : ''}`;
+  $('#nowSvc').innerHTML = `${dot(t.provider)}${esc(P[t.provider].name)}${t.provider === 'spotify' && spotify.connect ? ' · playing through the Spotify app' : ''}`;
   $('#nowLike').classList.toggle('liked', isLiked(t));
   $('#nowLike').hidden = t.provider === 'local';
   $('#miniTitle').textContent = t.title;
@@ -769,6 +775,7 @@ function renderServices() {
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
     <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
   <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
+    ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>.</p>` : ''}
     ${spotify.ready() ? `<p>Your playlists and Liked Songs sync into Crate. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
     <label class="check"><input type="checkbox" id="spAuto" ${autoSync() ? 'checked' : ''}> Sync automatically</label>
     <div class="row2"><button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button></div>` : `
@@ -831,4 +838,4 @@ if (window.Capacitor?.isNativePlatform?.()) {
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
-if ('serviceWorker' in navigator && isSecureContext && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && isSecureContext && location.protocol.startsWith('http') && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});

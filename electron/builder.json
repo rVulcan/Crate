@@ -1,0 +1,20 @@
+{
+  "appId": "app.crate.player",
+  "productName": "Crate",
+  "copyright": "Crate",
+  "directories": { "output": "dist-electron", "app": "electron-app", "buildResources": "assets" },
+  "asar": false,
+  "npmRebuild": false,
+  "electronDownload": { "mirror": "https://github.com/castlabs/electron-releases/releases/download/v" },
+  "afterPack": "electron/after-pack.js",
+  "win": {
+    "target": [{ "target": "nsis", "arch": ["x64"] }],
+    "icon": "assets/logo.png"
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "artifactName": "Crate-Windows-Setup.exe",
+    "shortcutName": "Crate"
+  }
+}
