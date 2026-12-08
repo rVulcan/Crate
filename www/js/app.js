@@ -2,13 +2,14 @@ import { spotify, redirectUri, capCall, capListen } from './providers/spotify.js
 import { youtube } from './providers/youtube.js';
 import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
+import { subsonic } from './providers/subsonic.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
 
 /* ================= basics ================= */
-const P = { spotify, youtube, apple, local };
-const ORDER = ['spotify', 'youtube', 'apple', 'local'];
+const P = { spotify, youtube, apple, subsonic, local };
+const ORDER = ['spotify', 'subsonic', 'youtube', 'apple', 'local'];
 // Fingerprint of the key every Android build is signed with (needed once in Spotify's developer dashboard).
 const ANDROID_SHA1 = '40:5B:4A:5C:1F:10:F9:61:76:DA:49:9B:D4:4C:90:96:8E:26:F8:7B';
 const $ = s => document.querySelector(s);
@@ -516,7 +517,7 @@ async function loadPage(p) {
   // No artist pages for this source (YouTube, your files, older saved songs): build one from what's available.
   const name = p.name || '';
   if (p.provider === 'local') return { provider: 'local', name, tracks: local.all().filter(t => t.artist.toLowerCase() === name.toLowerCase()), note: 'Songs from your files' };
-  for (const prov of [p.provider, 'spotify', 'apple']) {   // find the artist on a service that has artist pages
+  for (const prov of [p.provider, 'spotify', 'subsonic', 'apple']) {   // find the artist on a service that has artist pages
     if (!P[prov]?.artist || !P[prov].ready()) continue;
     const r = await P[prov].searchAll(name).catch(() => null);
     const a = r?.artists?.find(x => x.name.toLowerCase() === name.toLowerCase()) || r?.artists?.[0];
@@ -958,6 +959,16 @@ function renderServices() {
     <input type="text" id="spId" value="${esc(spotify.getClient())}" placeholder="32-character Client ID" spellcheck="false">
     <p>Add this exact Redirect URI to your Spotify app: <code>${esc(redirectUri)}</code></p>
     <button class="btn" id="spIn">Connect Spotify</button>`}</div>
+  <div class="set"><h3>${dot('subsonic')}Music server</h3>${st(subsonic.ready())}<p>${subsonic.blurb}</p>
+    ${subsonic.ready() ? `<p>Connected to <code>${esc(subsonic.info().url)}</code> as <b>${esc(subsonic.info().user)}</b>${subsonic.info().server ? ` (${esc(subsonic.info().server)})` : ''}.</p>
+    <button class="btn alt" id="ssOut">Disconnect</button>` : `
+    <label for="ssUrl">Server address</label>
+    <input type="text" id="ssUrl" placeholder="http://192.168.1.20:4533" spellcheck="false" autocapitalize="off">
+    <label for="ssUser">Username</label>
+    <input type="text" id="ssUser" spellcheck="false" autocapitalize="off" autocomplete="username">
+    <label for="ssPass">Password</label>
+    <input type="password" id="ssPass" autocomplete="current-password">
+    <button class="btn" id="ssIn">Connect server</button>`}</div>
   <div class="set"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
     <label for="ytKey">YouTube Data API v3 key</label>
     <input type="text" id="ytKey" value="${esc(youtube.getKey())}" placeholder="AIza…" spellcheck="false">
@@ -984,6 +995,12 @@ function renderServices() {
     e.target.disabled = false;
   });
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
+  $('#ssIn')?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    try { const srv = await subsonic.connect($('#ssUrl').value, $('#ssUser').value, $('#ssPass').value); toast(`Music server connected${srv ? ` (${srv})` : ''}`); renderServices(); }
+    catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $('#ssOut')?.addEventListener('click', () => { subsonic.disconnect(); toast('Music server disconnected'); renderServices(); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();
