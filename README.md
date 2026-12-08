@@ -22,6 +22,13 @@ To rebuild without changing anything, go to **Actions → Build apps → Run wor
 - **Windows:** run `Crate-Windows-Setup.exe`. If SmartScreen appears, choose **More info → Run anyway**. The app isn't code-signed, which costs money.
 - **Arch Linux:** `chmod +x Crate-Linux-x86_64.AppImage && ./Crate-Linux-x86_64.AppImage`. If playback is silent, run `sudo pacman -S gst-plugins-good gst-libav`.
 
+## What's new in v2
+- **Faster:** no live blur effects, long playlists draw in chunks as you scroll, small thumbnails in lists
+- **Library layout:** Albums / Playlists list on the left, the selected one's songs on the right with an animation (on phones the songs slide in over the list)
+- **Album and artist pages:** search shows artists, albums and songs; tap any artist or album name to open its page; save albums to your library (Spotify and Apple Music)
+- **Backgrounds:** Mountains or Album colors (both tinted by the current song), your own photo, or plain, with a dim slider (Settings)
+- **Remove things:** every song, playlist and album has a ⋯ menu with Remove (with Undo). Crate remembers removals so Spotify sync doesn't bring them back; restore them under Settings → Library. Auto-sync can be turned off
+
 ## Services in the apps
 
 - **Apple previews and local files** work exactly as before, including offline for local files.

@@ -122,13 +122,24 @@ async function connectDevice() {
 }
 
 // Spotify track -> Crate track (null for podcasts, local files and removed songs).
-function toTrack(t) {
+// `album` is passed in for album track lists, whose items don't carry their album.
+const imgs = o => o?.images || [];
+function toTrack(t, album) {
   if (!t || t.type !== 'track' || !t.uri || t.is_local) return null;
+  const al = t.album || album || {};
   return {
     provider: 'spotify', id: t.id, uri: t.uri, title: t.name, artist: (t.artists || []).map(a => a.name).join(', '),
-    album: t.album?.name || '', art: t.album?.images?.[0]?.url, duration: t.duration_ms,
+    artists: (t.artists || []).map(a => ({ id: a.id, name: a.name })),
+    album: al.name || '', albumId: al.id, art: imgs(al)[0]?.url, thumb: imgs(al).at(-1)?.url || imgs(al)[0]?.url,
+    duration: t.duration_ms,
   };
 }
+const toAlbum = a => ({
+  provider: 'spotify', id: a.id, title: a.name, artist: (a.artists || []).map(x => x.name).join(', '),
+  artistId: a.artists?.[0]?.id, art: imgs(a)[0]?.url, thumb: imgs(a)[1]?.url || imgs(a)[0]?.url,
+  year: (a.release_date || '').slice(0, 4), count: a.total_tracks, type: a.album_type,
+});
+const toArtist = a => ({ provider: 'spotify', id: a.id, name: a.name, art: imgs(a)[0]?.url || null, thumb: imgs(a)[1]?.url || imgs(a)[0]?.url || null });
 
 export const spotify = {
   id: 'spotify', name: 'Spotify', color: 'var(--spotify)',
@@ -178,7 +189,36 @@ export const spotify = {
 
   async search(q) {
     const j = await api(`/search?type=track&limit=10&q=${encodeURIComponent(q)}`);
-    return j.tracks.items.map(toTrack).filter(Boolean);
+    return j.tracks.items.map(t => toTrack(t)).filter(Boolean);
+  },
+  // Songs, albums and artists in one request.
+  async searchAll(q) {
+    const j = await api(`/search?type=track,album,artist&limit=10&q=${encodeURIComponent(q)}`);
+    return {
+      tracks: (j.tracks?.items || []).map(t => toTrack(t)).filter(Boolean),
+      albums: (j.albums?.items || []).filter(Boolean).map(toAlbum),
+      artists: (j.artists?.items || []).filter(Boolean).map(toArtist),
+    };
+  },
+  async album(id) {
+    const a = await api(`/albums/${id}`);
+    let items = a.tracks?.items || [];
+    if (a.tracks?.next) items = items.concat(await this.pages(a.tracks.next, 500));
+    return { ...toAlbum(a), tracks: items.map(t => toTrack(t, a)).filter(Boolean) };
+  },
+  // Spotify's "top tracks" isn't available to hobby apps any more, so songs come from an artist search.
+  async artist(id) {
+    const a = await api(`/artists/${id}`);
+    const [rel, songs] = await Promise.all([
+      this.pages(`/artists/${id}/albums?include_groups=album,single&limit=50`, 150).catch(() => []),
+      api(`/search?type=track&limit=10&q=${encodeURIComponent(`artist:"${a.name}"`)}`).catch(() => null),
+    ]);
+    const list = rel.filter(Boolean).map(toAlbum);
+    return {
+      ...toArtist(a),
+      tracks: (songs?.tracks?.items || []).filter(t => t?.artists?.some(x => x.id === id)).map(t => toTrack(t)).filter(Boolean),
+      albums: list.filter(x => x.type === 'album'), singles: list.filter(x => x.type !== 'album'),
+    };
   },
   // Every page of a Spotify list, following "next" links, up to `max` items.
   async pages(path, max = 2000) {

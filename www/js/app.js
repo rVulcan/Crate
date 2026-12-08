@@ -3,7 +3,9 @@ import { youtube } from './providers/youtube.js';
 import { apple } from './providers/apple.js';
 import { local } from './providers/local.js';
 import { audioEngine } from './providers/audio.js';
+import { background } from './bg.js';
 
+/* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
 const ORDER = ['spotify', 'youtube', 'apple', 'local'];
 const $ = s => document.querySelector(s);
@@ -11,141 +13,524 @@ const $$ = s => document.querySelectorAll(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = ms => { if (!ms || !isFinite(ms)) return '0:00'; const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const key = t => `${t.provider}:${t.id}`;
+const mobile = matchMedia('(max-width:760px)');
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
 const S = {
-  results: [], filter: 'all', lastQ: '',
+  results: { tracks: [], albums: [], artists: [] }, filter: 'all', lastQ: '',
   queue: store.get('crate.queue', []).filter(t => t.provider !== 'local'),
   index: -1, cur: null, shuffle: false, repeat: false,
   liked: store.get('crate.liked', []),
-  playlists: store.get('crate.playlists', []),   // [{id, name, by, tracks}]
+  playlists: store.get('crate.playlists', []),     // Crate playlists + synced Spotify playlists
+  saved: store.get('crate.savedAlbums', []),        // albums saved from album pages
+  // Things removed from Crate's library. Spotify sync respects these, so automatic sync can stay on.
+  hidden: { playlists: [], albums: [], likes: [], tracks: {}, ...store.get('crate.hidden', {}) },
   volume: store.get('crate.volume', 0.8),
-  focus: { albums: 0, playlists: 0 },
-  view: 'albums',
+  view: 'playlists', prevView: 'playlists', pages: [],
+  sel: { albums: null, playlists: 'liked' }, libFilter: { albums: '', playlists: '' },
 };
-const savePl = () => store.set('crate.playlists', S.playlists);
+let version = 0;   // bumps whenever library data changes (cache key for derived albums)
+let likedKeys = new Set(S.liked.map(key));
+const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); store.set('crate.liked', S.liked); version++; };
+const savePl = () => { store.set('crate.playlists', S.playlists); version++; };
+const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; };
+const saveHidden = () => { store.set('crate.hidden', S.hidden); version++; };
 const saveQ = () => store.set('crate.queue', S.queue.filter(t => t.provider !== 'local'));
+const isLiked = t => likedKeys.has(key(t));
 
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3800);
+function toast(msg, undo) {
+  const t = $('#toast');
+  t.innerHTML = esc(msg) + (undo ? ' <button class="undo">Undo</button>' : '');
+  t.style.pointerEvents = undo ? 'auto' : 'none';
+  if (undo) t.querySelector('.undo').onclick = () => { undo(); t.classList.remove('on'); };
+  t.classList.add('on');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 3800);
 }
 window.addEventListener('crate:error', e => { toast(e.detail); next(); });
 
-/* ================= views ================= */
-function show(view) {
-  S.view = view;
-  $$('.nav').forEach(b => b.classList.toggle('on', b.dataset.view === view));
-  $$('.view').forEach(v => v.classList.toggle('on', v.id === `v-${view}`));
-  if (view === 'albums' || view === 'playlists') renderShelf(view);
-  if (view === 'queue') renderQueue();
-  if (view === 'services') renderServices();
-  if (view === 'search') setTimeout(() => $('#q').focus(), 0);
-  try { localStorage.setItem('crate.view', view); } catch {}
-}
-$$('.nav').forEach(b => b.onclick = () => show(b.dataset.view));
-$('#miniOpen').onclick = () => show('now');
-
-const dot = p => `<i class="dot" style="--c:${P[p].color}"></i>`;
+/* ================= small html pieces ================= */
 const I = {
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>',
-  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
-  cross: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  dots: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>',
   note: '<svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
-  pl: '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h7M18 14v8M14 18h8"/></svg>',
-  play: '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path class="fill" d="M7 4l13 8-13 8z"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg>',
 };
-const isLiked = t => S.liked.some(l => key(l) === key(t));
-const bg = url => url ? `background-image:url('${esc(url)}')` : '';
+const dot = p => P[p] ? `<i class="dot" style="--c:${P[p].color}"></i>` : '';
+const img = (src, cls = '') => src ? `<img class="${cls}" src="${esc(src)}" alt="" loading="lazy" decoding="async">` : '';
+function mosaicHtml(tracks, name) {
+  const arts = [...new Set(tracks.map(t => t.thumb || t.art).filter(Boolean))].slice(0, 4);
+  if (arts.length >= 4) return `<span class="mosaic">${arts.map(a => img(a)).join('')}</span>`;
+  if (arts.length) return `<span class="mosaic">${img(arts[0], 'one')}</span>`;
+  return `<span class="mosaic"><span class="none">${name ? esc(name.trim()[0]?.toUpperCase() || '♪') : I.note}</span></span>`;
+}
+const coverOf = c => c.type === 'album'
+  ? (c.thumb || c.art ? `<span class="mosaic">${img(c.thumb || c.art, 'one')}</span>` : mosaicHtml(c.tracks, ''))
+  : mosaicHtml(c.tracks, c.name);
+const artistLinks = t => {
+  const list = t.artists?.length ? t.artists.slice(0, 2) : [{ name: t.artist }];
+  return list.map((a, i) => `<button class="lnk" data-act="artist" data-a="${i}">${esc(a.name)}</button>`).join(', ');
+};
 
-function acts(t, ctx) {
-  const pl = ctx.startsWith('pl:') ? S.playlists.find(p => p.id === ctx.slice(3)) : null;
-  const removable = ctx === 'queue' || (pl && !isSpotifyList(pl));
-  return `<span class="acts">
-    ${removable ? `<button data-act="remove" aria-label="Remove">${I.cross}</button>` : `<button data-act="add" aria-label="Add to queue">${I.plus}</button>`}
-    ${t.provider !== 'local' ? `<button data-act="pl" aria-label="Add to playlist">${I.pl}</button>
-    <button data-act="like" class="${isLiked(t) ? 'liked' : ''}" aria-label="Like">${I.heart}</button>` : ''}</span>`;
-}
-function row(t, i, ctx) {
+/* ================= track lists (drawn in chunks so big playlists stay fast) ================= */
+const lists = new Map();   // ctx -> tracks currently shown with that ctx
+function rowHtml(t, i) {
   const cur = S.cur && key(S.cur) === key(t);
-  return `<div class="row${cur ? ' cur' : ''}" data-i="${i}" data-ctx="${esc(ctx)}">
-    <button class="thumb" data-act="play" aria-label="Play ${esc(t.title)}" style="${bg(t.art)}">${t.art ? '' : I.note}<span class="dot" style="--c:${P[t.provider].color}"></span></button>
-    <button class="rt" data-act="play"><b>${esc(t.title)}</b><small>${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</small></button>
-    <span class="dur">${t.duration ? fmt(t.duration) : ''}</span>${acts(t, ctx)}</div>`;
+  return `<div class="row${cur ? ' cur' : ''}" data-i="${i}" data-k="${esc(key(t))}" style="--i:${i}">
+    <span class="no">${i + 1}</span>
+    <button class="th" data-act="play" aria-label="Play ${esc(t.title)}">${img(t.thumb || t.art) || I.note}${dot(t.provider)}</button>
+    <div class="rt"><button class="ttl" data-act="play">${esc(t.title)}</button>
+      <span class="meta">${artistLinks(t)}${t.album ? ` · <button class="lnk" data-act="album">${esc(t.album)}</button>` : ''}</span></div>
+    <span class="dur">${t.duration ? fmt(t.duration) : ''}</span>
+    <span class="acts">${t.provider !== 'local' ? `<button data-act="like" class="${isLiked(t) ? 'liked' : ''}" aria-label="Like">${I.heart}</button>` : ''}<button data-act="more" aria-label="More options">${I.dots}</button></span>
+  </div>`;
 }
-function tile(t, i) {
-  const cur = S.cur && key(S.cur) === key(t);
-  return `<div class="tile${cur ? ' cur' : ''}" data-i="${i}" data-ctx="results">
-    <button class="cover" data-act="play" aria-label="Play ${esc(t.title)}" style="${bg(t.art)}">
-      ${t.art ? '' : I.note}<span class="tag">${dot(t.provider)}${esc(P[t.provider].name)}</span><span class="pbtn">${I.play}</span></button>
-    <div class="tmeta"><button class="rt" data-act="play"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>${acts(t, 'results')}</div></div>`;
-}
-
-/* ---- collections: playlists (incl. Liked) and albums built from everything you've saved ---- */
-function allPlaylists() {
-  return [{ id: 'liked', name: 'Liked songs', by: 'You', tracks: S.liked, builtin: true }, ...S.playlists];
-}
-function allAlbums() {
-  const map = new Map();
-  for (const t of [...S.liked, ...S.playlists.flatMap(p => p.tracks)]) {
-    if (!t.album || t.provider === 'local') continue;
-    const k = `${t.album.toLowerCase()}|${t.artist.split(',')[0].toLowerCase()}`;
-    if (!map.has(k)) map.set(k, { id: k, name: t.album, by: t.artist.split(',')[0], art: t.art, tracks: [] });
-    const a = map.get(k);
-    if (!a.tracks.some(x => key(x) === key(t))) a.tracks.push(t);
-    if (!a.art && t.art) a.art = t.art;
+function mountList(el, tracks, ctx, emptyHtml = '') {
+  lists.set(ctx, tracks);
+  el.dataset.ctx = ctx;
+  el._io?.disconnect();
+  if (!tracks.length) { el.innerHTML = emptyHtml; return; }
+  let n = 0;
+  const sentinel = document.createElement('div'); sentinel.className = 'more-rows';
+  const step = () => {
+    const end = Math.min(tracks.length, n + (n ? 150 : 60));
+    sentinel.insertAdjacentHTML('beforebegin', tracks.slice(n, end).map((t, j) => rowHtml(t, n + j)).join(''));
+    n = end;
+    if (n >= tracks.length) { el._io?.disconnect(); sentinel.remove(); }
+  };
+  el.innerHTML = ''; el.append(sentinel); step();
+  if (n < tracks.length) {
+    el._io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) step(); }, { rootMargin: '600px' });
+    el._io.observe(sentinel);
   }
-  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
-const coll = kind => kind === 'albums' ? allAlbums() : allPlaylists();
-
-function listFor(ctx) {
-  if (ctx === 'results') return S.filter === 'all' ? S.results : S.results.filter(t => t.provider === S.filter);
-  if (ctx === 'queue') return S.queue;
-  if (ctx.startsWith('pl:')) return allPlaylists().find(p => p.id === ctx.slice(3))?.tracks || [];
-  if (ctx.startsWith('al:')) return allAlbums().find(a => a.id === ctx.slice(3))?.tracks || [];
-  return [];
+function markCurrent() {
+  $$('.row.cur').forEach(r => r.classList.remove('cur'));
+  if (S.cur) $$(`.row[data-k="${CSS.escape(key(S.cur))}"]`).forEach(r => r.classList.add('cur'));
+}
+function markLiked(t) {
+  const on = isLiked(t);
+  $$(`.row[data-k="${CSS.escape(key(t))}"] [data-act=like]`).forEach(b => b.classList.toggle('liked', on));
+  if (S.cur && key(S.cur) === key(t)) $('#nowLike').classList.toggle('liked', on);
 }
 
-function onListClick(e) {
-  const b = e.target.closest('[data-act]'); if (!b) return;
-  const r = b.closest('.row,.tile'); const ctx = r.dataset.ctx; const list = listFor(ctx); const i = +r.dataset.i; const t = list[i];
+/* ================= library data ================= */
+const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
+function visibleTracks(p) {
+  const h = S.hidden.tracks[p.id];
+  if (!h?.length) return p.tracks;
+  const set = new Set(h); return p.tracks.filter(t => !set.has(key(t)));
+}
+function allPlaylists() {
+  const hid = new Set(S.hidden.playlists);
+  return [{ id: 'liked', type: 'playlist', name: 'Liked songs', by: 'You', tracks: S.liked, builtin: true },
+    ...S.playlists.filter(p => !hid.has(p.id)).map(p => ({ ...p, type: 'playlist', tracks: visibleTracks(p) }))];
+}
+const albumKey = t => t.albumId ? `${t.provider}:${t.albumId}` : `n:${(t.album || '').toLowerCase()}|${(t.artist || '').split(',')[0].trim().toLowerCase()}`;
+let albumCache = { v: -1, list: [] };
+function allAlbums() {
+  if (albumCache.v === version) return albumCache.list;
+  const map = new Map();
+  for (const a of S.saved) {
+    const k = `${a.provider}:${a.id}`;
+    map.set(k, { ...a, type: 'album', id: k, albumId: a.id, name: a.title, by: a.artist, tracks: (a.tracks || []).slice(), saved: true });
+  }
+  const seen = new Map();
+  for (const t of [...S.liked, ...allPlaylists().slice(1).flatMap(p => p.tracks)]) {
+    if (!t.album || t.provider === 'local') continue;
+    const k = albumKey(t);
+    if (!map.has(k)) map.set(k, { type: 'album', id: k, provider: t.provider, albumId: t.albumId, name: t.album, by: (t.artist || '').split(',')[0].trim(), artists: t.artists, art: t.art, thumb: t.thumb, tracks: [] });
+    const a = map.get(k);
+    if (a.saved) continue;
+    const s = seen.get(k) || new Set(); seen.set(k, s);
+    if (!s.has(key(t))) { s.add(key(t)); a.tracks.push(t); }
+  }
+  const hid = new Set(S.hidden.albums);
+  albumCache = { v: version, list: [...map.values()].filter(a => !hid.has(a.id)).sort((a, b) => a.name.localeCompare(b.name)) };
+  return albumCache.list;
+}
+const collections = kind => kind === 'albums' ? allAlbums() : allPlaylists();
+const findColl = (kind, id) => collections(kind).find(c => c.id === id);
+
+/* ================= navigation ================= */
+const isLib = v => v === 'albums' || v === 'playlists';
+function show(view) {
+  if (view !== 'page') { S.pages = []; if (view !== 'now') S.prevView = view; }
+  S.view = view;
+  $$('.nav').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  const id = isLib(view) ? 'v-library' : `v-${view}`;
+  $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
+  closeMenu();
+  if (isLib(view)) { $('#lib').classList.remove('open'); renderLibrary(true); }
+  if (view === 'queue') renderQueue();
+  if (view === 'services') renderServices();
+  if (view === 'search' && !mobile.matches) setTimeout(() => $('#q').focus(), 0);
+  if (['albums', 'playlists', 'search', 'queue'].includes(view)) try { localStorage.setItem('crate.view', view); } catch {}
+}
+$$('.nav').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+$('#miniOpen').onclick = () => show('now');
+
+function openPage(entry) {
+  if (S.view !== 'page' && S.view !== 'now') S.prevView = S.view;
+  S.pages.push(entry);
+  S.view = 'page';
+  $$('.nav').forEach(b => b.classList.remove('on'));
+  $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-page'));
+  closeMenu();
+  renderPage();
+}
+function back() {
+  if (closeMenu()) return true;
+  const d = [...$$('dialog')].find(x => x.open); if (d) { d.close(); return true; }
+  if (S.view === 'page') { S.pages.pop(); if (S.pages.length) renderPage(); else show(S.prevView || 'playlists'); return true; }
+  if (isLib(S.view) && $('#lib').classList.contains('open') && mobile.matches) { $('#lib').classList.remove('open'); return true; }
+  if (S.view === 'now') { show(S.prevView || 'playlists'); return true; }
+  return false;
+}
+
+/* ================= library view: list left, songs right ================= */
+function libItemHtml(c, on) {
+  const n = c.tracks.length;
+  const sub = c.type === 'album'
+    ? `${dot(c.provider)}${esc(c.by || '')}`
+    : `${isSpotifyList(c) ? dot('spotify') : ''}${c.builtin ? 'Your likes' : 'Playlist'} · ${n} song${n === 1 ? '' : 's'}`;
+  return `<div class="li${on ? ' on' : ''}" role="option" aria-selected="${on}" tabindex="0" data-sel="${esc(c.id)}">
+    <span class="cv">${coverOf(c)}</span><span><b>${esc(c.name)}</b><small>${sub}</small></span>
+    <button class="more" data-limore="${esc(c.id)}" aria-label="Options for ${esc(c.name)}">${I.dots}</button></div>`;
+}
+function renderLibrary(anim) {
+  const kind = S.view;
+  $('#libTitle').textContent = kind === 'albums' ? 'Albums' : 'Playlists';
+  $('#libNew').hidden = kind !== 'playlists';
+  $('#libFilter').value = S.libFilter[kind];
+  const all = collections(kind);
+  if (!all.some(c => c.id === S.sel[kind])) S.sel[kind] = all[0]?.id || null;
+  renderLibList();
+  renderLibMain(anim);
+}
+function renderLibList() {
+  const kind = S.view, f = S.libFilter[kind].toLowerCase();
+  const all = collections(kind);
+  const shown = f ? all.filter(c => `${c.name} ${c.by || ''}`.toLowerCase().includes(f)) : all;
+  const removed = kind === 'albums' ? S.hidden.albums.length : S.hidden.playlists.length;
+  $('#libList').innerHTML = (shown.length ? shown.map(c => libItemHtml(c, c.id === S.sel[kind])).join('')
+    : `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? 'Albums appear here as you like songs, add them to playlists, or save albums from album pages.' : 'No playlists yet.'}</div>`)
+    + (removed ? `<div class="libfoot">${removed} removed from your library · <button data-restore="${kind}">Restore</button></div>` : '');
+}
+function heroHtml({ cover, round, kind, title, sub, buttons, backBtn }) {
+  return `${backBtn || ''}<div class="hero"><span class="cv${round ? ' round' : ''}">${cover}</span><div>
+    <div class="kind">${kind}</div><h1>${esc(title)}</h1><p class="sub">${sub}</p><div class="btns">${buttons}</div></div></div>`;
+}
+const playBtns = extra => `<button class="btn" data-col="play">${I.play}Play</button><button class="btn alt" data-col="shuffle">${I.shuffle}Shuffle</button>${extra || ''}`;
+function renderLibMain(anim) {
+  const kind = S.view, el = $('#libMain');
+  const c = findColl(kind, S.sel[kind]);
+  if (!c) { el.innerHTML = `<div class="empty">${kind === 'albums' ? 'No albums yet.' : 'Pick a playlist.'}</div>`; el._coll = null; return; }
+  const keepScroll = anim ? 0 : el.scrollTop;
+  const n = c.tracks.length, mins = Math.round(c.tracks.reduce((s, t) => s + (t.duration || 0), 0) / 60000);
+  const count = `${n} song${n === 1 ? '' : 's'}${mins ? ` · ${mins} min` : ''}`;
+  let hero;
+  if (c.type === 'album') {
+    const artist = c.artists?.[0] || (c.artistId ? { id: c.artistId, name: c.by } : { name: c.by });
+    el._artist = { provider: c.provider, ...artist };
+    hero = heroHtml({
+      cover: coverOf(c), kind: `${dot(c.provider)}Album${c.saved ? ' · saved' : ''}`, title: c.name,
+      sub: `<button data-col="artist">${esc(c.by || '')}</button>${c.year ? ` · ${esc(c.year)}` : ''} · ${count}${c.saved ? '' : ' in your library'}`,
+      buttons: playBtns(`${c.albumId && P[c.provider]?.album ? '<button class="btn alt" data-col="full">Full album</button>' : ''}<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
+      backBtn: `<button class="back m" data-libback>${I.back}Albums</button>`,
+    });
+  } else {
+    hero = heroHtml({
+      cover: coverOf(c), kind: isSpotifyList(c) ? `${dot('spotify')}From Spotify` : c.builtin ? 'Your likes' : 'Playlist', title: c.name,
+      sub: `${c.builtin ? '' : `by ${esc(c.by || 'You')} · `}${count}`,
+      buttons: playBtns(`<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
+      backBtn: `<button class="back m" data-libback>${I.back}Playlists</button>`,
+    });
+  }
+  el.innerHTML = `<div class="detail">${hero}<div class="list" id="libTracks"></div></div>`;
+  const empty = c.builtin ? '<div class="empty">Tap the heart on any song to keep it here.</div>'
+    : isSpotifyList(c) ? '<div class="empty">Nothing to show: this Spotify playlist is empty, or its songs were removed from Crate.</div>'
+    : '<div class="empty">Empty playlist. Use a song\'s ⋯ menu → Add to playlist.</div>';
+  mountList($('#libTracks'), c.tracks, (c.type === 'album' ? 'al:' : 'pl:') + c.id, empty);
+  el._coll = c;
+  if (anim) { el.firstElementChild.classList.add('enter'); el.scrollTop = 0; }
+  else el.scrollTop = keepScroll;
+}
+function refreshLibrary() { if (isLib(S.view)) { renderLibList(); renderLibMain(false); } }
+
+$('#libList').addEventListener('click', e => {
+  const restore = e.target.closest('[data-restore]');
+  if (restore) return restoreHidden(restore.dataset.restore);
+  const item = e.target.closest('[data-sel]'); if (!item) return;
+  const more = e.target.closest('[data-limore]');
+  if (more) { e.stopPropagation(); return collectionMenu(more, findColl(S.view, item.dataset.sel)); }
+  selectItem(item.dataset.sel);
+});
+$('#libList').addEventListener('keydown', e => {
+  const item = e.target.closest('[data-sel]'); if (!item || e.target !== item) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectItem(item.dataset.sel); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); (e.key === 'ArrowDown' ? item.nextElementSibling : item.previousElementSibling)?.focus?.(); }
+});
+function selectItem(id) {
+  const kind = S.view, changed = S.sel[kind] !== id;
+  S.sel[kind] = id;
+  $$('#libList .li').forEach(li => { const on = li.dataset.sel === id; li.classList.toggle('on', on); li.setAttribute('aria-selected', on); });
+  if (changed || mobile.matches) renderLibMain(true);
+  $('#lib').classList.add('open');
+}
+$('#libFilter').addEventListener('input', e => { S.libFilter[S.view] = e.target.value; renderLibList(); });
+$('#libNew').onclick = () => openPlDialog(null);
+$('#libMain').addEventListener('click', e => {
+  if (e.target.closest('[data-libback]')) return $('#lib').classList.remove('open');
+  const b = e.target.closest('[data-col]'); if (!b) return;
+  const c = $('#libMain')._coll; if (!c) return;
+  const act = b.dataset.col;
+  if (act === 'play' && c.tracks.length) playList(c.tracks, 0);
+  if (act === 'shuffle' && c.tracks.length) playList(c.tracks, 0, true);
+  if (act === 'more') collectionMenu(b, c);
+  if (act === 'full') openPage({ type: 'album', provider: c.provider, id: c.albumId });
+  if (act === 'artist') openArtist($('#libMain')._artist);
+});
+
+/* ================= album & artist pages ================= */
+const pageCache = new Map();
+async function renderPage() {
+  const p = S.pages.at(-1); if (!p) return;
+  const el = $('#pageBody');
+  const backBtn = `<button class="back" data-back>${I.back}Back</button>`;
+  const ck = `${p.type}:${p.provider}:${p.id || p.name}`;
+  let data = pageCache.get(ck);
+  if (!data) {
+    el.innerHTML = `${backBtn}<div class="loading">Loading…</div>`;
+    try { data = await loadPage(p); pageCache.set(ck, data); }
+    catch (err) { if (S.pages.at(-1) === p) el.innerHTML = `${backBtn}<div class="empty">Couldn't load this page. ${esc(err.message)}</div>`; return; }
+    if (S.pages.at(-1) !== p) return;   // moved on while it loaded
+  }
+  el._data = data;
+  if (p.type === 'album') {
+    const saved = S.saved.some(a => a.provider === data.provider && a.id === data.id);
+    el.innerHTML = `<div class="detail enter">${heroHtml({
+      cover: `<span class="mosaic">${img(data.art, 'one') || `<span class="none">${I.note}</span>`}</span>`,
+      kind: `${dot(data.provider)}${data.type === 'single' ? 'Single' : 'Album'}`, title: data.title,
+      sub: `<button data-col="artist">${esc(data.artist)}</button>${data.year ? ` · ${esc(data.year)}` : ''} · ${data.tracks.length} songs`,
+      buttons: playBtns(`<button class="btn alt" data-col="save">${saved ? 'Saved ✓' : 'Save to library'}</button><button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
+      backBtn,
+    })}<div class="list" id="pageTracks"></div></div>`;
+    mountList($('#pageTracks'), data.tracks, `page:${ck}`, '<div class="empty">No playable songs on this album.</div>');
+  } else {
+    const sec = (title, list) => list?.length ? `<h3 class="sect">${title}</h3><div class="grid-cards">${list.map(albumCard).join('')}</div>` : '';
+    el.innerHTML = `<div class="detail enter">${heroHtml({
+      cover: data.art ? `<span class="mosaic">${img(data.art, 'one')}</span>` : `<span class="mosaic"><span class="none">${esc((data.name || '?')[0])}</span></span>`,
+      round: true, kind: `${dot(data.provider)}Artist`, title: data.name, sub: esc(data.note || ''),
+      buttons: data.tracks.length ? playBtns() : '', backBtn,
+    })}${data.tracks.length ? '<h3 class="sect">Songs</h3><div class="list" id="pageTracks"></div>' : ''}
+      ${sec('Albums', data.albums)}${sec('Singles &amp; EPs', data.singles)}
+      ${!data.tracks.length && !data.albums?.length && !data.singles?.length ? '<div class="empty">Nothing found for this artist.</div>' : ''}</div>`;
+    if (data.tracks.length) mountList($('#pageTracks'), data.tracks, `page:${ck}`);
+  }
+  $('#v-page').scrollTop = 0;
+}
+async function loadPage(p) {
+  if (p.type === 'album') return P[p.provider].album(p.id);
+  if (p.id && P[p.provider]?.artist) return P[p.provider].artist(p.id);
+  // No artist pages for this source (YouTube, your files, older saved songs): build one from what's available.
+  const name = p.name || '';
+  if (p.provider === 'local') return { provider: 'local', name, tracks: local.all().filter(t => t.artist.toLowerCase() === name.toLowerCase()), note: 'Songs from your files' };
+  for (const prov of [p.provider, 'spotify', 'apple']) {   // find the artist on a service that has artist pages
+    if (!P[prov]?.artist || !P[prov].ready()) continue;
+    const r = await P[prov].searchAll(name).catch(() => null);
+    const a = r?.artists?.find(x => x.name.toLowerCase() === name.toLowerCase()) || r?.artists?.[0];
+    if (a) return P[prov].artist(a.id);
+  }
+  if (youtube.ready()) return { provider: 'youtube', name, tracks: await youtube.search(name), note: 'YouTube results' };
+  throw new Error('No artist page available.');
+}
+function openArtist(a) {
+  if (!a?.name && !a?.id) return;
+  openPage({ type: 'artist', provider: a.provider, id: a.id, name: a.name });
+}
+function openAlbumFor(t) {
+  if (t.albumId && P[t.provider]?.album) return openPage({ type: 'album', provider: t.provider, id: t.albumId });
+  const k = albumKey(t);
+  if (allAlbums().some(a => a.id === k)) { S.sel.albums = k; show('albums'); $('#lib').classList.add('open'); return; }
+  toast('No album page for this song');
+}
+$('#pageBody').addEventListener('click', e => {
+  if (e.target.closest('[data-back]')) return back();
+  const b = e.target.closest('[data-col]'); if (!b) return;
+  const d = $('#pageBody')._data; if (!d) return;
+  const act = b.dataset.col;
+  if (act === 'play' && d.tracks.length) playList(d.tracks, 0);
+  if (act === 'shuffle' && d.tracks.length) playList(d.tracks, 0, true);
+  if (act === 'artist') openArtist({ provider: d.provider, id: d.artistId, name: d.artist });
+  if (act === 'save') toggleSaveAlbum(d, b);
+  if (act === 'more') openMenu(b, [
+    { label: 'Add album to queue', fn: () => { S.queue.push(...d.tracks); saveQ(); toast(`Added ${d.tracks.length} songs to the queue`); } },
+    { label: 'Go to artist', fn: () => openArtist({ provider: d.provider, id: d.artistId, name: d.artist }) },
+  ], d.title);
+});
+function toggleSaveAlbum(d, btn) {
+  const i = S.saved.findIndex(a => a.provider === d.provider && a.id === d.id);
+  if (i >= 0) { S.saved.splice(i, 1); btn.textContent = 'Save to library'; toast('Removed from your albums'); }
+  else {
+    S.saved.unshift({ provider: d.provider, id: d.id, title: d.title, artist: d.artist, artistId: d.artistId, art: d.art, thumb: d.thumb, year: d.year, tracks: d.tracks });
+    S.hidden.albums = S.hidden.albums.filter(k => k !== `${d.provider}:${d.id}`); saveHidden();
+    btn.textContent = 'Saved ✓'; toast('Saved to your albums');
+  }
+  saveSaved();
+}
+const albumCard = a => `<button class="card" data-open="album" data-p="${esc(a.provider)}" data-id="${esc(a.id)}">
+  <span class="cv">${img(a.thumb || a.art) || `<span class="initial">${I.note}</span>`}</span><b>${esc(a.title)}</b><small>${dot(a.provider)}${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ''}</small></button>`;
+const artistCard = a => `<button class="card artist" data-open="artist" data-p="${esc(a.provider)}" data-id="${esc(a.id)}" data-name="${esc(a.name)}">
+  <span class="cv">${img(a.thumb || a.art) || `<span class="initial">${esc((a.name || '?')[0])}</span>`}</span><b>${esc(a.name)}</b><small>${dot(a.provider)}Artist</small></button>`;
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-open]'); if (!c) return;
+  if (c.dataset.open === 'album') openPage({ type: 'album', provider: c.dataset.p, id: c.dataset.id });
+  else openArtist({ provider: c.dataset.p, id: c.dataset.id, name: c.dataset.name });
+});
+
+/* ================= row actions (every track list) ================= */
+document.addEventListener('click', e => {
+  const b = e.target.closest('.row [data-act]'); if (!b) return;
+  const row = b.closest('.row'), box = row.closest('[data-ctx]'); if (!box) return;
+  const ctx = box.dataset.ctx, list = lists.get(ctx) || [], i = +row.dataset.i, t = list[i];
   if (!t) return;
   const act = b.dataset.act;
   if (act === 'play') { if (ctx === 'queue') playIndex(i); else playList(list, i); }
-  if (act === 'add') { S.queue.push(t); saveQ(); toast(`Added "${t.title}" to the queue`); }
   if (act === 'like') toggleLike(t);
-  if (act === 'pl') openPlDialog(t);
-  if (act === 'remove') {
-    if (ctx === 'queue') { S.queue.splice(i, 1); if (i < S.index) S.index--; else if (i === S.index) S.index = -1; saveQ(); renderQueue(); }
-    else { const p = S.playlists.find(p => p.id === ctx.slice(3)); p.tracks.splice(i, 1); savePl(); renderShelf('playlists'); }
-  }
-}
-['#results', '#queue', '#tracks-albums', '#tracks-playlists'].forEach(s => $(s).addEventListener('click', onListClick));
-
-function playList(list, i, shuffle) {
-  S.queue = list.slice(); saveQ();
-  S.shuffle = !!shuffle; $('#shuffle').classList.toggle('on', S.shuffle);
-  playIndex(shuffle ? Math.floor(Math.random() * list.length) : i);
-}
+  if (act === 'more') trackMenu(b, t, ctx, i);
+  if (act === 'artist') { const a = t.artists?.[+b.dataset.a] || { name: t.artist }; openArtist({ provider: t.provider, ...a }); }
+  if (act === 'album') openAlbumFor(t);
+});
 
 function toggleLike(t) {
-  const i = S.liked.findIndex(l => key(l) === key(t));
-  if (i >= 0) S.liked.splice(i, 1); else S.liked.unshift({ ...t });
-  store.set('crate.liked', S.liked); renderAll();
+  const k = key(t);
+  if (isLiked(t)) {
+    const i = S.liked.findIndex(x => key(x) === k), item = S.liked[i];
+    S.liked.splice(i, 1);
+    if (t.provider === 'spotify' && !S.hidden.likes.includes(k)) { S.hidden.likes.push(k); saveHidden(); }
+    saveLiked(); markLiked(t); refreshLibrary();
+    toast('Removed from Liked songs', () => { S.liked.splice(i, 0, item); S.hidden.likes = S.hidden.likes.filter(x => x !== k); saveHidden(); saveLiked(); markLiked(t); refreshLibrary(); });
+  } else {
+    S.liked.unshift({ ...t });
+    S.hidden.likes = S.hidden.likes.filter(x => x !== k); saveHidden();
+    saveLiked(); markLiked(t); refreshLibrary();
+  }
+}
+$('#nowLike').onclick = () => S.cur && S.cur.provider !== 'local' && toggleLike(S.cur);
+$('#nowMore').onclick = e => S.cur && trackMenu(e.currentTarget, S.cur, 'now', -1);
+
+function trackMenu(anchor, t, ctx, i) {
+  const items = [
+    { label: 'Play next', fn: () => { S.queue.splice(S.index + 1, 0, t); saveQ(); toast('Playing next'); } },
+    { label: 'Add to queue', fn: () => { S.queue.push(t); saveQ(); toast('Added to the queue'); } },
+  ];
+  if (t.provider !== 'local') items.push({ label: 'Add to playlist…', fn: () => openPlDialog(t) });
+  items.push('-');
+  if (t.album) items.push({ label: 'Go to album', fn: () => openAlbumFor(t) });
+  items.push({ label: 'Go to artist', fn: () => openArtist({ provider: t.provider, ...(t.artists?.[0] || { name: t.artist }) }) });
+  if (t.provider !== 'local') items.push({ label: isLiked(t) ? 'Remove from Liked songs' : 'Add to Liked songs', fn: () => toggleLike(t) });
+  // removal depends on where the song is shown
+  if (ctx === 'queue') items.push('-', { label: 'Remove from queue', danger: true, fn: () => removeFromQueue(i) });
+  else if (ctx.startsWith('pl:') && ctx !== 'pl:liked') {
+    const p = S.playlists.find(x => x.id === ctx.slice(3));
+    if (p) items.push('-', { label: isSpotifyList(p) ? 'Remove from this playlist (in Crate)' : 'Remove from this playlist', danger: true, fn: () => removeFromPlaylist(p, t) });
+  }
+  openMenu(anchor, items, t.title);
+}
+function removeFromQueue(i) {
+  const [t] = S.queue.splice(i, 1);
+  if (i < S.index) S.index--; else if (i === S.index) S.index = -1;
+  saveQ(); renderQueue();
+  toast('Removed from the queue', () => { S.queue.splice(i, 0, t); if (i <= S.index) S.index++; saveQ(); renderQueue(); });
+}
+function removeFromPlaylist(p, t) {
+  const k = key(t);
+  if (isSpotifyList(p)) {
+    // Spotify playlists are rebuilt on every sync, so remember the removal instead of editing the copy.
+    (S.hidden.tracks[p.id] ||= []).push(k); saveHidden(); refreshLibrary();
+    toast(`Removed from ${p.name} in Crate (still in Spotify)`, () => { S.hidden.tracks[p.id] = S.hidden.tracks[p.id].filter(x => x !== k); saveHidden(); refreshLibrary(); });
+  } else {
+    const i = p.tracks.findIndex(x => key(x) === k); if (i < 0) return;
+    const [item] = p.tracks.splice(i, 1); savePl(); refreshLibrary();
+    toast(`Removed from ${p.name}`, () => { p.tracks.splice(i, 0, item); savePl(); refreshLibrary(); });
+  }
 }
 
-/* ---- add-to-playlist dialog ---- */
+function collectionMenu(anchor, c) {
+  if (!c) return;
+  const items = [
+    { label: 'Play', fn: () => c.tracks.length && playList(c.tracks, 0) },
+    { label: 'Shuffle', fn: () => c.tracks.length && playList(c.tracks, 0, true) },
+    { label: 'Add to queue', fn: () => { S.queue.push(...c.tracks); saveQ(); toast(`Added ${c.tracks.length} songs to the queue`); } },
+  ];
+  if (c.type === 'album') {
+    if (c.albumId && P[c.provider]?.album) items.push({ label: 'Open full album', fn: () => openPage({ type: 'album', provider: c.provider, id: c.albumId }) });
+    items.push('-', { label: 'Remove from library', danger: true, fn: () => removeAlbum(c) });
+  } else if (!c.builtin) {
+    const p = S.playlists.find(x => x.id === c.id);
+    if (isSpotifyList(c)) items.push('-', { label: 'Remove from library (keeps it in Spotify)', danger: true, fn: () => hidePlaylist(p) });
+    else items.push({ label: 'Rename…', fn: () => ask('Rename playlist', p.name, name => { p.name = name; savePl(); refreshLibrary(); }) },
+      '-', { label: 'Delete playlist', danger: true, fn: () => deletePlaylist(p) });
+  }
+  openMenu(anchor, items, c.name);
+}
+function removeAlbum(c) {
+  const si = S.saved.findIndex(a => `${a.provider}:${a.id}` === c.id);
+  const savedItem = si >= 0 ? S.saved.splice(si, 1)[0] : null;
+  if (savedItem) saveSaved();
+  if (!S.hidden.albums.includes(c.id)) S.hidden.albums.push(c.id);
+  saveHidden(); renderLibrary(false);
+  toast(`Removed ${c.name} from your albums`, () => {
+    if (savedItem) { S.saved.splice(si, 0, savedItem); saveSaved(); }
+    S.hidden.albums = S.hidden.albums.filter(k => k !== c.id); saveHidden(); S.sel.albums = c.id; renderLibrary(false);
+  });
+}
+function hidePlaylist(p) {
+  S.hidden.playlists.push(p.id); saveHidden(); renderLibrary(false);
+  toast(`Removed ${p.name} from your library`, () => { S.hidden.playlists = S.hidden.playlists.filter(x => x !== p.id); saveHidden(); S.sel.playlists = p.id; renderLibrary(false); });
+}
+function deletePlaylist(p) {
+  const i = S.playlists.indexOf(p); S.playlists.splice(i, 1); savePl(); renderLibrary(false);
+  toast(`Deleted ${p.name}`, () => { S.playlists.splice(i, 0, p); savePl(); S.sel.playlists = p.id; renderLibrary(false); });
+}
+function restoreHidden(kind) {
+  if (kind === 'albums') S.hidden.albums = [];
+  else if (kind === 'playlists') S.hidden.playlists = [];
+  else S.hidden = { playlists: [], albums: [], likes: [], tracks: {} };
+  saveHidden(); refreshLibrary(); if (S.view === 'services') renderServices();
+  toast(kind === 'all' ? 'Everything restored. Removed Spotify likes come back on the next sync.' : 'Restored');
+}
+
+/* ================= pop-up menu ================= */
+function openMenu(anchor, items, header) {
+  const m = $('#menu');
+  m.innerHTML = (header ? `<div class="mh">${esc(header)}</div>` : '') + items.map((it, i) => it === '-' ? '<hr>'
+    : `<button role="menuitem" data-mi="${i}" class="${it.danger ? 'danger' : ''}">${esc(it.label)}</button>`).join('');
+  m.hidden = false;
+  const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  const x = Math.min(window.innerWidth - mw - 8, Math.max(8, r.right - mw));
+  const y = r.bottom + mh + 8 < window.innerHeight ? r.bottom + 4 : Math.max(8, r.top - mh - 4);
+  m.style.left = `${x}px`; m.style.top = `${y}px`;
+  m.onclick = e => { const b = e.target.closest('[data-mi]'); if (!b) return; closeMenu(); items[+b.dataset.mi].fn(); };
+  m.querySelector('button')?.focus({ preventScroll: true });
+}
+function closeMenu() { const m = $('#menu'); if (m.hidden) return false; m.hidden = true; return true; }
+document.addEventListener('pointerdown', e => { if (!$('#menu').hidden && !e.target.closest('#menu') && !e.target.closest('[data-act=more],[data-col=more],[data-limore],#nowMore')) closeMenu(); });
+document.addEventListener('scroll', e => { if (!e.target.closest?.('#menu')) closeMenu(); }, true);
+
+/* ================= dialogs ================= */
 let dlgTrack = null;
 function openPlDialog(t) {
   dlgTrack = t;
   $('#plDlgT').textContent = t ? `Add "${t.title}" to…` : 'New playlist';
   const own = S.playlists.map((p, i) => [p, i]).filter(([p]) => !isSpotifyList(p));
   $('#plChoices').innerHTML = !t ? '' : own.length
-    ? own.map(([p, i]) => `<button data-i="${i}"><span class="mosaic sm">${mosaic(p)}</span><span><b>${esc(p.name)}</b><small>${p.tracks.length} songs</small></span></button>`).join('')
+    ? own.map(([p, i]) => `<button data-i="${i}"><span class="cv">${mosaicHtml(p.tracks, p.name)}</span><span><b>${esc(p.name)}</b><small>${p.tracks.length} songs</small></span></button>`).join('')
     : '<p class="muted">No playlists yet. Name one below.</p>';
   $('#plName').value = '';
   $('#plDlg').showModal();
@@ -154,7 +539,7 @@ $('#plChoices').onclick = e => {
   const b = e.target.closest('[data-i]'); if (!b || !dlgTrack) return;
   const p = S.playlists[+b.dataset.i];
   if (!p.tracks.some(x => key(x) === key(dlgTrack))) p.tracks.push({ ...dlgTrack });
-  savePl(); $('#plDlg').close(); toast(`Added to ${p.name}`); renderAll();
+  savePl(); $('#plDlg').close(); toast(`Added to ${p.name}`); refreshLibrary();
 };
 $('#plNew').onsubmit = e => {
   e.preventDefault();
@@ -162,210 +547,73 @@ $('#plNew').onsubmit = e => {
   const p = { id: `u${Date.now().toString(36)}`, name, by: 'You', tracks: dlgTrack ? [{ ...dlgTrack }] : [] };
   S.playlists.push(p); savePl(); $('#plDlg').close();
   toast(dlgTrack ? `Created ${name} with "${dlgTrack.title}"` : `Created ${name}`);
-  if (S.view === 'playlists') { S.focus.playlists = allPlaylists().length - 1; renderShelf('playlists'); }
+  if (S.view === 'playlists') { S.sel.playlists = p.id; renderLibrary(true); }
 };
 $('#plClose').onclick = () => $('#plDlg').close();
-$('#nowAddPl').onclick = () => S.cur && S.cur.provider !== 'local' && openPlDialog(S.cur);
-$('#nowLike').onclick = () => S.cur && S.cur.provider !== 'local' && toggleLike(S.cur);
-
-/* ================= cover-stack carousel ================= */
-function mosaic(c) {
-  const arts = [...new Set(c.tracks.map(t => t.art).filter(Boolean))].slice(0, 4);
-  if (arts.length >= 4) return arts.map(a => `<i style="${bg(a)}"></i>`).join('');
-  if (arts.length) return `<i class="one" style="${bg(arts[0])}"></i>`;
-  return `<i class="none">${esc((c.name || '?').trim()[0]?.toUpperCase() || '♪')}</i>`;
+function ask(title, value, done) {
+  $('#askT').textContent = title; $('#askIn').value = value || '';
+  $('#askForm').onsubmit = e => { e.preventDefault(); const v = $('#askIn').value.trim(); if (v) { $('#askDlg').close(); done(v); } };
+  $('#askDlg').showModal(); $('#askIn').select();
 }
-const coverHtml = (kind, c) => kind === 'albums'
-  ? `<span class="mosaic"><i class="one" style="${bg(c.art)}">${c.art ? '' : I.note}</i></span>`
-  : `<span class="mosaic">${mosaic(c)}</span>`;
+$('#askClose').onclick = () => $('#askDlg').close();
 
-function renderShelf(kind) {
-  const items = coll(kind);
-  const flow = $(`#flow-${kind}`);
-  S.focus[kind] = Math.min(S.focus[kind], Math.max(0, items.length - 1));
-  if (!items.length) {
-    flow.innerHTML = '';
-    $(`#info-${kind}`).innerHTML = `<div class="kind">${kind === 'albums' ? 'Albums' : 'Playlists'}</div>
-      <h1>${kind === 'albums' ? 'No albums yet' : 'No playlists yet'}</h1>
-      <p class="by">${kind === 'albums' ? 'Albums appear here as you like songs or add them to playlists.' : 'Search for a song and tap the playlist button to start one.'}</p>`;
-    $(`#tracks-${kind}`).innerHTML = '';
-    return;
-  }
-  flow.innerHTML = items.map((c, i) => `<button class="fc" data-i="${i}" aria-label="${esc(c.name)}">${coverHtml(kind, c)}</button>`).join('');
-  requestAnimationFrame(() => { scrollToItem(kind, S.focus[kind], 'instant'); layoutFlow(kind); renderFocus(kind); });
-}
-
-function layoutFlow(kind) {
-  const flow = $(`#flow-${kind}`); const mid = flow.scrollLeft + flow.clientWidth / 2;
-  let best = 0, bestD = Infinity;
-  flow.querySelectorAll('.fc').forEach((el, i) => {
-    const step = el.offsetWidth * 0.42;
-    const d = (el.offsetLeft + el.offsetWidth / 2 - mid) / step;
-    const a = Math.min(Math.abs(d), 4), s = Math.sign(d);
-    el.style.transform = `translateX(${-s * Math.max(0, a - 1) * 8}px) rotateY(${-s * Math.min(a, 1) * 38}deg) scale(${1 - Math.min(a, 3) * 0.1})`;
-    el.style.zIndex = String(100 - Math.round(a * 10));
-    el.style.filter = `brightness(${1 - Math.min(a, 3) * 0.18})`;
-    el.classList.toggle('focus', a < 0.5);
-    if (Math.abs(d) < bestD) { bestD = Math.abs(d); best = i; }
-  });
-  if (best !== S.focus[kind]) { S.focus[kind] = best; clearTimeout(layoutFlow.t); layoutFlow.t = setTimeout(() => renderFocus(kind), 90); }
-}
-function scrollToItem(kind, i, behavior = 'smooth') {
-  const flow = $(`#flow-${kind}`); const el = flow.children[i]; if (!el) return;
-  flow.scrollTo({ left: el.offsetLeft + el.offsetWidth / 2 - flow.clientWidth / 2, behavior });
-}
-function renderFocus(kind) {
-  const c = coll(kind)[S.focus[kind]]; if (!c) return;
-  const ctx = (kind === 'albums' ? 'al:' : 'pl:') + c.id;
-  const mins = Math.round(c.tracks.reduce((s, t) => s + (t.duration || 0), 0) / 60000);
-  $(`#info-${kind}`).innerHTML = `
-    <div class="kind">${kind === 'albums' ? 'Album' : 'Playlist'}</div>
-    <h1>${esc(c.name)}</h1>
-    <p class="by">${kind === 'albums' ? esc(c.by) : isSpotifyList(c) ? `${dot('spotify')} From Spotify · by ${esc(c.by)}` : `by ${esc(c.by)}`} · ${c.tracks.length} song${c.tracks.length === 1 ? '' : 's'}${mins ? ` · ${mins} min` : ''}</p>
-    <div class="shelfbtns">
-      <button class="btn" data-sh="play" ${c.tracks.length ? '' : 'disabled'}>${I.play}Play</button>
-      <button class="btn alt" data-sh="shuffle" ${c.tracks.length ? '' : 'disabled'}>Shuffle</button>
-      ${kind === 'playlists' && !c.builtin && !isSpotifyList(c) ? '<button class="ghost" data-sh="delete">Delete</button>' : ''}
-      ${kind === 'playlists' ? '<button class="ghost" data-sh="new">New playlist</button>' : ''}
-      ${kind === 'playlists' && spotify.ready() ? `<button class="ghost" data-sh="sync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync Spotify'}</button>` : ''}
-    </div>
-    <p class="hint">${kind === 'playlists' && spotify.ready() ? `Spotify synced ${ago(store.get('crate.spotify.lastSync', 0))} · ` : ''}Scroll, drag or use ← → to flip through · Enter plays</p>`;
-  $(`#tracks-${kind}`).innerHTML = c.tracks.length ? c.tracks.map((t, i) => row(t, i, ctx)).join('')
-    : `<div class="empty">${c.builtin ? 'Tap the heart on any song to keep it here.' : isSpotifyList(c) ? 'This Spotify playlist is empty, or has only podcasts or local files.' : 'Empty playlist. Add songs from search with the playlist button.'}</div>`;
-}
-
-for (const kind of ['albums', 'playlists']) {
-  const flow = $(`#flow-${kind}`);
-  flow.addEventListener('scroll', () => requestAnimationFrame(() => layoutFlow(kind)), { passive: true });
-  flow.addEventListener('wheel', e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); flow.scrollLeft += e.deltaY; } }, { passive: false });
-  flow.addEventListener('click', e => {
-    const b = e.target.closest('.fc'); if (!b || Date.now() - dragEnd < 300) return;
-    const i = +b.dataset.i;
-    if (i === S.focus[kind]) { const c = coll(kind)[i]; if (c.tracks.length) playList(c.tracks, 0); }
-    else scrollToItem(kind, i);
-  });
-  flow.addEventListener('keydown', e => {
-    const n = coll(kind).length;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); scrollToItem(kind, Math.max(0, Math.min(n - 1, S.focus[kind] + (e.key === 'ArrowRight' ? 1 : -1)))); }
-    if (e.key === 'Enter') { const c = coll(kind)[S.focus[kind]]; if (c?.tracks.length) playList(c.tracks, 0); }
-  });
-  // Mouse drag to flip, like a record crate.
-  let drag = null, dragEnd = 0;
-  flow.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') drag = { x: e.clientX, s: flow.scrollLeft, moved: false }; });
-  addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag.x; if (Math.abs(dx) > 4) { drag.moved = true; flow.classList.add('dragging'); } flow.scrollLeft = drag.s - dx; });
-  addEventListener('pointerup', () => { if (!drag) return; const moved = drag.moved; drag = null; flow.classList.remove('dragging'); if (moved) { dragEnd = Date.now(); scrollToItem(kind, S.focus[kind]); } });
-
-  $(`#info-${kind}`).addEventListener('click', async e => {
-    const b = e.target.closest('[data-sh]'); if (!b) return;
-    const c = coll(kind)[S.focus[kind]];
-    if (b.dataset.sh === 'play') playList(c.tracks, 0);
-    if (b.dataset.sh === 'shuffle') playList(c.tracks, 0, true);
-    if (b.dataset.sh === 'new') { dlgTrack = null; openPlDialog(null); }
-    if (b.dataset.sh === 'delete') {
-      if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; return; }
-      S.playlists = S.playlists.filter(p => p.id !== c.id); savePl(); S.focus.playlists = Math.max(0, S.focus.playlists - 1); renderShelf('playlists');
-    }
-    if (b.dataset.sh === 'sync') syncSpotify();
-  });
-}
-addEventListener('resize', () => { if (S.view === 'albums' || S.view === 'playlists') layoutFlow(S.view); });
-
-/* ================= Spotify sync =================
-   One-way: Spotify -> Crate. Runs on open, when the app comes back to the front, and every 15 minutes.
-   Synced playlists mirror Spotify exactly (adds, removals, renames, deletions); unchanged ones are skipped
-   using Spotify's snapshot ids. New Spotify likes are added to Crate's Liked songs. */
-const SYNC_EVERY = 15 * 60 * 1000;
-let syncing = null;
-const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
-const ago = t => { if (!t) return 'never'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
-const maybeSync = () => { if (spotify.ready() && !syncing && Date.now() - store.get('crate.spotify.lastSync', 0) > SYNC_EVERY) syncSpotify({ quiet: true }); };
-
-function syncSpotify({ quiet = false } = {}) {
-  if (!spotify.ready()) return Promise.resolve();
-  if (syncing) return syncing;
-  syncing = (async () => {
-    refreshSyncUi();
-    const known = Object.fromEntries(S.playlists.filter(isSpotifyList).map(p => [p.id, p]));
-    try {
-      const [{ lists, skipped }, liked] = await Promise.all([spotify.playlists(known), spotify.likes().catch(() => null)]);
-      const fresh = new Map(lists.map(l => [l.id, l]));
-      const changed = lists.filter(l => !known[l.id] || known[l.id].snapshot !== l.snapshot).length;
-      const removed = Object.keys(known).filter(id => !fresh.has(id)).length;
-      // Keep Crate's own playlists and the order you see; replace synced ones in place, drop deleted, add new at the end.
-      const next = [];
-      for (const p of S.playlists) {
-        if (!isSpotifyList(p)) next.push(p);
-        else if (fresh.has(p.id)) { next.push(fresh.get(p.id)); fresh.delete(p.id); }
-      }
-      next.push(...fresh.values());
-      S.playlists = next; savePl();
-      let newLikes = 0;
-      if (liked) {
-        const have = new Set(S.liked.map(key));
-        const add = liked.filter(t => !have.has(key(t)));
-        newLikes = add.length; S.liked.unshift(...add); store.set('crate.liked', S.liked);
-      }
-      store.set('crate.spotify.lastSync', Date.now());
-      const parts = [];
-      if (changed) parts.push(`${changed} playlist${changed === 1 ? '' : 's'} updated`);
-      if (removed) parts.push(`${removed} removed`);
-      if (newLikes) parts.push(`${newLikes} new liked song${newLikes === 1 ? '' : 's'}`);
-      if (skipped.length) parts.push(`couldn't read ${skipped.length}: ${skipped.slice(0, 2).join(', ')}${skipped.length > 2 ? '…' : ''}`);
-      if (parts.length || !quiet) toast(parts.length ? `Spotify sync: ${parts.join(', ')}` : 'Spotify is up to date');
-      if (parts.length && (S.view === 'playlists' || S.view === 'albums')) renderShelf(S.view);
-    } catch (err) {
-      if (!quiet) toast(err.message);
-    } finally {
-      syncing = null; refreshSyncUi();
-    }
-  })();
-  return syncing;
-}
-function refreshSyncUi() {
-  if (S.view === 'playlists') renderFocus('playlists');
-  if (S.view === 'services') renderServices();
-}
-
-/* ================= search ================= */
+/* ================= search: artists, albums and songs ================= */
 function renderChips() {
-  const counts = {}; S.results.forEach(t => counts[t.provider] = (counts[t.provider] || 0) + 1);
-  $('#chips').innerHTML = !S.results.length ? '' :
-    `<button class="chip${S.filter === 'all' ? ' on' : ''}" data-f="all">All ${S.results.length}</button>` +
-    ORDER.filter(p => counts[p]).map(p => `<button class="chip${S.filter === p ? ' on' : ''}" data-f="${p}">${dot(p)}${esc(P[p].name)} ${counts[p]}</button>`).join('');
+  const counts = {};
+  for (const x of [...S.results.tracks, ...S.results.albums, ...S.results.artists]) counts[x.provider] = (counts[x.provider] || 0) + 1;
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  $('#chips').innerHTML = !total ? '' :
+    `<button class="chip${S.filter === 'all' ? ' on' : ''}" data-f="all">All</button>` +
+    ORDER.filter(p => counts[p]).map(p => `<button class="chip${S.filter === p ? ' on' : ''}" data-f="${p}">${dot(p)}${esc(P[p].name)}</button>`).join('');
 }
 $('#chips').onclick = e => { const c = e.target.closest('[data-f]'); if (c) { S.filter = c.dataset.f; renderChips(); renderResults(); } };
-
 function renderResults() {
-  const list = listFor('results');
+  const el = $('#results');
   if (!S.lastQ) {
     const ready = ORDER.filter(p => P[p].ready()).map(p => P[p].name);
-    $('#results').innerHTML = `<div class="empty">Searching ${ready.length ? esc(ready.join(', ')) : 'nothing yet'}.<br>Connect more under <b>Services</b>.</div>`;
+    el.innerHTML = `<div class="empty">Searching ${ready.length ? esc(ready.join(', ')) : 'nothing yet'}.<br>Connect more under <b>Settings</b>.</div>`;
     return;
   }
-  $('#results').innerHTML = list.length ? list.map((t, i) => tile(t, i)).join('') : `<div class="empty">No results for "${esc(S.lastQ)}".</div>`;
+  const f = x => S.filter === 'all' || x.provider === S.filter;
+  const tracks = S.results.tracks.filter(f), albums = S.results.albums.filter(f), artists = S.results.artists.filter(f);
+  if (!tracks.length && !albums.length && !artists.length) { el.innerHTML = `<div class="empty">No results for "${esc(S.lastQ)}".</div>`; return; }
+  el.innerHTML = `${artists.length ? `<h3 class="sect">Artists</h3><div class="shelf-x">${artists.map(artistCard).join('')}</div>` : ''}
+    ${albums.length ? `<h3 class="sect">Albums</h3><div class="shelf-x">${albums.map(albumCard).join('')}</div>` : ''}
+    ${tracks.length ? '<h3 class="sect">Songs</h3><div class="list" id="resTracks"></div>' : ''}`;
+  if (tracks.length) mountList($('#resTracks'), tracks, 'results');
 }
+const interleave = arrs => { const out = []; for (let i = 0; arrs.some(a => a[i]); i++) arrs.forEach(a => a[i] && out.push(a[i])); return out; };
 $('#searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('#q').value.trim(); if (!q) return;
   $('#q').blur();
   S.lastQ = q; S.filter = 'all';
-  $('#results').innerHTML = '<div class="empty">Searching…</div>';
+  $('#results').innerHTML = '<div class="loading">Searching…</div>'; $('#chips').innerHTML = '';
   const active = ORDER.filter(p => P[p].ready());
-  const settled = await Promise.allSettled(active.map(p => P[p].search(q)));
-  const lists = settled.map((r, i) => r.status === 'rejected' ? (toast(r.reason.message || `${P[active[i]].name} search failed`), []) : r.value);
-  S.results = [];
-  for (let i = 0; lists.some(l => l[i]); i++) lists.forEach(l => l[i] && S.results.push(l[i]));
+  const settled = await Promise.allSettled(active.map(p => P[p].searchAll ? P[p].searchAll(q) : P[p].search(q).then(tracks => ({ tracks }))));
+  const res = settled.map((r, i) => r.status === 'rejected' ? (toast(r.reason?.message || `${P[active[i]].name} search failed`), {}) : r.value);
+  S.results = {
+    tracks: interleave(res.map(r => r.tracks || [])),
+    albums: interleave(res.map(r => r.albums || [])),
+    artists: interleave(res.map(r => r.artists || [])).slice(0, 12),
+  };
   renderChips(); renderResults();
 };
 
 /* ================= playback ================= */
 let curProvider = null;
+function playList(list, i, shuffle) {
+  S.queue = list.slice(); saveQ();
+  S.shuffle = !!shuffle; $('#shuffle').classList.toggle('on', S.shuffle);
+  playIndex(shuffle ? Math.floor(Math.random() * list.length) : i);
+}
 async function playIndex(i) {
   if (i < 0 || i >= S.queue.length) return;
   const t = S.queue[i];
   if (curProvider && curProvider !== P[t.provider]) curProvider.stop();
   S.index = i; S.cur = t; curProvider = P[t.provider];
-  saveQ(); renderNow(); renderAll();
+  saveQ(); renderNow(); markCurrent();
+  if (S.view === 'queue') renderQueue();
   try { curProvider.setVolume?.(S.volume); await curProvider.play(t); }
   catch (err) { toast(err.message || 'Could not play that track'); setPlayIcon(true); }
 }
@@ -383,7 +631,6 @@ function prev() {
 }
 const ended = () => next(true);
 audioEngine.setEnded(ended); youtube.setEnded(ended); spotify.setEnded(ended);
-
 function togglePlay() {
   if (!curProvider) { if (S.queue.length) playIndex(Math.max(0, S.index)); return; }
   const st = curProvider.state();
@@ -400,29 +647,30 @@ $('#repeat').onclick = () => {
 $('#clearQ').onclick = () => { S.queue = S.cur ? [S.cur] : []; S.index = S.cur ? 0 : -1; saveQ(); renderQueue(); };
 $('#vol').value = S.volume * 100;
 $('#vol').oninput = e => { S.volume = e.target.value / 100; store.set('crate.volume', S.volume); curProvider?.setVolume?.(S.volume); };
-
 let seeking = false;
 for (const id of ['#seek', '#bigSeek']) {
   $(id).oninput = () => { seeking = true; };
   $(id).onchange = e => { seeking = false; const st = curProvider?.state(); if (st?.duration) curProvider.seek(e.target.value / 1000 * st.duration); };
 }
+let lastPaused = null;
 function setPlayIcon(paused) {
+  if (paused === lastPaused) return; lastPaused = paused;
   $$('.playIco').forEach(s => s.innerHTML = paused ? '<path d="M7 4l13 8-13 8z"/>' : '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>');
   $$('[data-ctl=play]').forEach(b => b.setAttribute('aria-label', paused ? 'Play' : 'Pause'));
 }
+const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 setInterval(() => {
-  if (!curProvider) return;
+  if (!curProvider || document.hidden) return;
   const st = curProvider.state();
   setPlayIcon(st.paused);
-  const dur = st.duration || S.cur?.duration || 0;
-  $('#tCur').textContent = $('#bCur').textContent = fmt(st.position);
-  $('#tDur').textContent = $('#bDur').textContent = fmt(dur);
+  const dur = st.duration || S.cur?.duration || 0, cur = fmt(st.position), total = fmt(dur);
+  setText($('#tCur'), cur); setText($('#bCur'), cur); setText($('#tDur'), total); setText($('#bDur'), total);
   if (!seeking) {
     const p = dur ? st.position / dur : 0;
-    for (const id of ['#seek', '#bigSeek']) { $(id).value = Math.round(p * 1000); $(id).style.setProperty('--p', `${p * 100}%`); }
+    for (const id of ['#seek', '#bigSeek']) { const el = $(id); el.value = Math.round(p * 1000); el.style.setProperty('--p', `${p * 100}%`); }
   }
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = st.paused ? 'paused' : 'playing';
-}, 400);
+}, 500);
 
 function renderNow() {
   const t = S.cur; if (!t) return;
@@ -430,126 +678,156 @@ function renderNow() {
   $('#ytHost').classList.toggle('on', isYt);
   $('#art').style.backgroundImage = t.art && !isYt ? `url("${t.art}")` : '';
   $('#art').classList.toggle('blank', !t.art || isYt);
-  $('#nowTitle').textContent = t.title; $('#nowArtist').textContent = [t.artist, t.album].filter(Boolean).join(' · ');
+  $('#nowTitle').innerHTML = t.album ? `<button data-now="album">${esc(t.title)}</button>` : esc(t.title);
+  $('#nowArtist').innerHTML = `<button data-now="artist">${esc(t.artist)}</button>${t.album ? ` · <button data-now="album">${esc(t.album)}</button>` : ''}`;
   $('#nowSvc').innerHTML = `${dot(t.provider)}${esc(P[t.provider].name)}${t.provider === 'spotify' && spotify.connect ? ' · playing in the Spotify app' : ''}`;
   $('#nowLike').classList.toggle('liked', isLiked(t));
+  $('#nowLike').hidden = t.provider === 'local';
   $('#miniTitle').textContent = t.title;
   $('#miniSub').innerHTML = `${dot(t.provider)}${esc(t.artist)}`;
-  $('#miniArt').style.backgroundImage = t.art ? `url("${t.art}")` : '';
+  $('#miniArt').style.backgroundImage = t.thumb || t.art ? `url("${t.thumb || t.art}")` : '';
   document.title = `${t.title} · Crate`;
-  setBackdrop(t.art);
+  background.fromArt(t.thumb || t.art);
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || P[t.provider].name, artwork: t.art ? [{ src: t.art, sizes: '512x512' }] : [] });
   }
 }
+$('#v-now').addEventListener('click', e => {
+  const b = e.target.closest('[data-now]'); if (!b || !S.cur) return;
+  if (b.dataset.now === 'album') openAlbumFor(S.cur);
+  else openArtist({ provider: S.cur.provider, ...(S.cur.artists?.[0] || { name: S.cur.artist }) });
+});
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
   ms.setActionHandler('play', togglePlay); ms.setActionHandler('pause', togglePlay);
   ms.setActionHandler('nexttrack', () => next()); ms.setActionHandler('previoustrack', prev);
 }
 document.addEventListener('keydown', e => {
-  if (e.target.matches('input') || $('#plDlg').open) return;
-  if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); togglePlay(); }
+  if (e.key === 'Escape') { back(); return; }
+  if (e.target.matches('input') || [...$$('dialog')].some(d => d.open)) return;
+  if (e.code === 'Space' && !e.target.closest('button,[tabindex]')) { e.preventDefault(); togglePlay(); }
   if (e.key === '/') { e.preventDefault(); show('search'); }
 });
-
-/* ================= reactive backdrop =================
-   Pull 3 colours from the cover, mute them, and let them drift slowly behind everything.
-   If the image host blocks pixel reads, the blurred cover itself still tints the page. */
-function muted([r, g, b]) {
-  r /= 255; g /= 255; b /= 255;
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
-  let h = 0, s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
-  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  h = Math.round(h * 60 + 360) % 360;
-  return `hsl(${h} ${Math.round(Math.min(s, 0.42) * 100)}% ${Math.round(Math.min(Math.max(l, 0.32), 0.6) * 100)}%)`;
-}
-function palette(img) {
-  const c = document.createElement('canvas'); c.width = c.height = 24;
-  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, 24, 24);
-  const px = x.getImageData(0, 0, 24, 24).data;   // throws if the host doesn't allow reading
-  const bins = new Map();
-  for (let i = 0; i < px.length; i += 4) {
-    const r = px[i], g = px[i + 1], b = px[i + 2];
-    const k = `${r >> 5},${g >> 5},${b >> 5}`;
-    const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-    const e = bins.get(k) || { n: 0, w: 0, r: 0, g: 0, b: 0 };
-    e.n++; e.w += 0.4 + sat; e.r += r; e.g += g; e.b += b; bins.set(k, e);
-  }
-  const top = [...bins.values()].sort((a, b) => b.w - a.w).slice(0, 3).map(e => [e.r / e.n, e.g / e.n, e.b / e.n]);
-  while (top.length < 3) top.push(top[0] || [90, 90, 100]);
-  return top.map(muted);
-}
-function setBackdrop(url) {
-  const root = document.documentElement;
-  $('#bgart').style.backgroundImage = url ? `url("${url}")` : '';
-  $('#bgart').classList.toggle('on', !!url);
-  if (!url) return;
-  const img = new Image(); img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    try { palette(img).forEach((c, i) => root.style.setProperty(`--c${i + 1}`, c)); root.classList.add('tinted'); }
-    catch { root.classList.remove('tinted'); }
-  };
-  img.onerror = () => root.classList.remove('tinted');
-  img.src = url;
-}
-
-/* ================= queue & services ================= */
 function renderQueue() {
-  $('#queue').innerHTML = S.queue.length ? S.queue.map((t, i) => row(t, i, 'queue')).join('') : '<div class="empty">The queue is empty. Play an album or playlist, or tap + on any song.</div>';
+  mountList($('#queue'), S.queue, 'queue', '<div class="empty">The queue is empty. Play an album or playlist, or use a song\'s ⋯ menu.</div>');
 }
-function renderAll() {
-  renderResults();
-  if (S.view === 'queue') renderQueue();
-  if (S.view === 'albums' || S.view === 'playlists') renderFocus(S.view);
-  if (S.cur) $('#nowLike').classList.toggle('liked', isLiked(S.cur));
+
+/* ================= Spotify sync =================
+   One-way: Spotify -> Crate. Runs on open, when the app comes back to the front, and every 15 minutes
+   (unless turned off). Things you removed in Crate stay removed. */
+const SYNC_EVERY = 15 * 60 * 1000;
+let syncing = null;
+const autoSync = () => store.get('crate.spotify.auto', true);
+const ago = t => { if (!t) return 'never'; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+const maybeSync = () => { if (autoSync() && spotify.ready() && !syncing && Date.now() - store.get('crate.spotify.lastSync', 0) > SYNC_EVERY) syncSpotify({ quiet: true }); };
+function syncSpotify({ quiet = false } = {}) {
+  if (!spotify.ready()) return Promise.resolve();
+  if (syncing) return syncing;
+  syncing = (async () => {
+    if (S.view === 'services') renderServices();
+    const known = Object.fromEntries(S.playlists.filter(isSpotifyList).map(p => [p.id, p]));
+    try {
+      const [{ lists: fetched, skipped }, liked] = await Promise.all([spotify.playlists(known), spotify.likes().catch(() => null)]);
+      const fresh = new Map(fetched.map(l => [l.id, l]));
+      const changed = fetched.filter(l => !known[l.id] || known[l.id].snapshot !== l.snapshot).length;
+      const removed = Object.keys(known).filter(id => !fresh.has(id)).length;
+      const nextLists = [];
+      for (const p of S.playlists) {
+        if (!isSpotifyList(p)) nextLists.push(p);
+        else if (fresh.has(p.id)) { nextLists.push(fresh.get(p.id)); fresh.delete(p.id); }
+      }
+      nextLists.push(...fresh.values());
+      S.playlists = nextLists; savePl();
+      let newLikes = 0;
+      if (liked) {
+        const gone = new Set(S.hidden.likes);
+        const add = liked.filter(t => !likedKeys.has(key(t)) && !gone.has(key(t)));
+        newLikes = add.length; S.liked.unshift(...add); saveLiked();
+      }
+      store.set('crate.spotify.lastSync', Date.now());
+      const parts = [];
+      if (changed) parts.push(`${changed} playlist${changed === 1 ? '' : 's'} updated`);
+      if (removed) parts.push(`${removed} removed`);
+      if (newLikes) parts.push(`${newLikes} new liked song${newLikes === 1 ? '' : 's'}`);
+      if (skipped.length) parts.push(`couldn't read ${skipped.length}: ${skipped.slice(0, 2).join(', ')}${skipped.length > 2 ? '…' : ''}`);
+      if (parts.length || !quiet) toast(parts.length ? `Spotify sync: ${parts.join(', ')}` : 'Spotify is up to date');
+      if (parts.length) refreshLibrary();
+    } catch (err) { if (!quiet) toast(err.message); }
+    finally { syncing = null; if (S.view === 'services') renderServices(); }
+  })();
+  return syncing;
 }
+
+/* ================= settings ================= */
 function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
+  const h = S.hidden, removedCount = h.playlists.length + h.albums.length + h.likes.length + Object.values(h.tracks).reduce((a, b) => a + b.length, 0);
+  const modes = [['scene', 'Mountains'], ['colors', 'Album colors'], ['photo', 'Your photo'], ['off', 'Plain']];
   $('#services').innerHTML = `
-  <div class="card"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
-    ${spotify.ready() ? `<p>Your Spotify playlists and Liked Songs sync into Crate automatically. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
-    <button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button>` : `
+  <div class="set"><h3>Background</h3><p>Mountains and Album colors take their colors from the song that's playing.</p>
+    <div class="seg">${modes.map(([m, l]) => `<button data-bg="${m}" class="${background.mode === m ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
+    <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
+  <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
+    ${spotify.ready() ? `<p>Your playlists and Liked Songs sync into Crate. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
+    <label class="check"><input type="checkbox" id="spAuto" ${autoSync() ? 'checked' : ''}> Sync automatically</label>
+    <div class="row2"><button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button></div>` : `
     <label for="spId">Client ID from developer.spotify.com/dashboard</label>
     <input type="text" id="spId" value="${esc(spotify.getClient())}" placeholder="32-character Client ID" spellcheck="false">
     <p>Add this exact Redirect URI to your Spotify app: <code>${esc(redirectUri)}</code></p>
     <button class="btn" id="spIn">Connect Spotify</button>`}</div>
-  <div class="card"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
+  <div class="set"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
     <label for="ytKey">YouTube Data API v3 key</label>
     <input type="text" id="ytKey" value="${esc(youtube.getKey())}" placeholder="AIza…" spellcheck="false">
     <button class="btn" id="ytSave">${youtube.ready() ? 'Update key' : 'Save key'}</button></div>
-  <div class="card"><h3>${dot('apple')}Apple previews</h3>${st(apple.ready())}<p>${apple.blurb}</p>
+  <div class="set"><h3>${dot('apple')}Apple previews</h3>${st(apple.ready())}<p>${apple.blurb}</p>
     <button class="btn alt" id="apTog">${apple.ready() ? 'Turn off' : 'Turn on'}</button></div>
-  <div class="card"><h3>${dot('local')}This device</h3><span class="status ${local.count() ? 'ok' : ''}">${local.count()} files loaded</span><p>${local.blurb}</p>
-    <button class="btn" id="addFiles">Add music files</button></div>`;
-  $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id); });
+  <div class="set"><h3>${dot('local')}This device</h3><span class="status ${local.count() ? 'ok' : ''}">${local.count()} files loaded</span><p>${local.blurb}</p>
+    <button class="btn" id="addFiles">Add music files</button></div>
+  <div class="set"><h3>Library</h3><p>${removedCount ? `${removedCount} item${removedCount === 1 ? '' : 's'} removed from Crate's library (playlists, albums, songs). Removing never changes Spotify.` : 'Nothing removed. Use the ⋯ menu on a playlist, album or song to remove it from Crate.'}</p>
+    ${removedCount ? '<button class="btn alt" id="restoreAll">Restore everything</button>' : ''}</div>`;
+  $$('#services [data-bg]').forEach(b => b.onclick = () => {
+    if (b.dataset.bg === 'photo' && !$('#bgPhoto').style.backgroundImage) return $('#photoIn').click();
+    background.setMode(b.dataset.bg); renderServices();
+  });
+  $('#bgPick').onclick = () => $('#photoIn').click();
+  $('#bgDim').oninput = e => background.setDim(e.target.value / 100);
+  $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id).catch(e => toast(e.message)); });
   $('#spOut')?.addEventListener('click', () => { spotify.logout(); renderServices(); });
   $('#spSync')?.addEventListener('click', () => syncSpotify());
+  $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();
+  $('#restoreAll')?.addEventListener('click', () => restoreHidden('all'));
 }
-function showLocal() { S.results = local.all(); S.lastQ = 'your files'; S.filter = 'all'; renderChips(); renderResults(); show('search'); }
+$('#photoIn').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  try { await background.setPhoto(f); toast('Background photo set'); } catch (err) { toast(err.message); }
+  if (S.view === 'services') renderServices();
+};
+function showLocal() { S.results = { tracks: local.all(), albums: [], artists: [] }; S.lastQ = 'your files'; S.filter = 'all'; show('search'); renderChips(); renderResults(); }
 $('#files').onchange = e => { const n = local.add(e.target.files); e.target.value = ''; toast(`${n} local files ready`); showLocal(); };
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { local.add(e.dataTransfer.files); toast(`${local.count()} local files ready`); showLocal(); } });
 
 /* ================= start ================= */
+background.init();
 const onSpotifyConnected = () => { toast('Spotify connected. Syncing your playlists…'); show('playlists'); syncSpotify(); };
-spotify.handleRedirect().then(ok => {
-  if (ok) onSpotifyConnected();
-  else maybeSync();
-}).catch(e => { toast(e.message); show('services'); });
-// Android app: Spotify sign-in happens in Chrome and comes back through the crate://callback link.
+spotify.handleRedirect().then(ok => { if (ok) onSpotifyConnected(); else maybeSync(); })
+  .catch(e => { toast(e.message); show('services'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeSync(); });
+setInterval(maybeSync, 5 * 60 * 1000);
 if (window.Capacitor?.isNativePlatform?.()) {
+  // Spotify sign-in happens in Chrome and comes back through the crate://callback link.
   const fromLink = url => spotify.finishFromLink(url)
     .then(ok => { if (ok) { capCall('Browser', 'close').catch(() => {}); onSpotifyConnected(); } })
     .catch(e => { toast(e.message); show('services'); });
   capListen('App', 'appUrlOpen', e => fromLink(e?.url));
-  capCall('App', 'getLaunchUrl').then(r => fromLink(r?.url)).catch(() => {});  // app was closed while signing in
+  capCall('App', 'getLaunchUrl').then(r => fromLink(r?.url)).catch(() => {});
+  // Android back button: step back inside Crate first, then send the app to the background.
+  capListen('App', 'backButton', () => { if (!back()) capCall('App', 'minimizeApp').catch(() => {}); });
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeSync(); });
-setInterval(maybeSync, 5 * 60 * 1000);
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));

@@ -22,7 +22,8 @@ export const local = {
       const id = `${f.name}:${f.size}`;
       if (urls.has(id)) continue;
       urls.set(id, URL.createObjectURL(f));
-      tracks.push({ provider: 'local', id, ...parseName(f.name), album: '', art: '', duration: 0 });
+      const meta = parseName(f.name);
+      tracks.push({ provider: 'local', id, ...meta, artists: [{ name: meta.artist }], album: '', art: '', duration: 0 });
     }
     return tracks.length;
   },

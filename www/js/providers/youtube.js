@@ -48,7 +48,8 @@ export const youtube = {
     return j.items.map(i => ({
       provider: 'youtube', id: i.id.videoId, title: decode(i.snippet.title),
       artist: decode(i.snippet.channelTitle).replace(/ - Topic$/, ''), album: '',
-      art: i.snippet.thumbnails?.high?.url || i.snippet.thumbnails?.default?.url, duration: durs[i.id.videoId] || 0,
+      art: i.snippet.thumbnails?.high?.url || i.snippet.thumbnails?.default?.url,
+      thumb: i.snippet.thumbnails?.medium?.url || i.snippet.thumbnails?.default?.url, duration: durs[i.id.videoId] || 0,
     }));
   },
   async play(t) { await loadPlayer(); player.loadVideoById(t.id); },
