@@ -2,14 +2,30 @@
   "appId": "app.crate.player",
   "productName": "Crate",
   "copyright": "Crate",
-  "directories": { "output": "../dist-electron" },
-  "files": ["electron/**/*", "www/**/*", "package.json", "!www/**/*.wav"],
+  "directories": {
+    "output": "../dist-electron"
+  },
+  "files": [
+    "electron/**/*",
+    "www/**/*",
+    "package.json",
+    "!www/**/*.wav"
+  ],
   "asar": false,
   "npmRebuild": false,
-  "electronDownload": { "mirror": "https://github.com/castlabs/electron-releases/releases/download/" },
+  "electronDownload": {
+    "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
+  },
   "afterPack": "after-pack.js",
   "win": {
-    "target": [{ "target": "nsis", "arch": ["x64"] }],
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
     "icon": "logo.png"
   },
   "nsis": {
@@ -17,5 +33,12 @@
     "perMachine": false,
     "artifactName": "Crate-Windows-Setup.exe",
     "shortcutName": "Crate"
-  }
+  },
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "rVulcan",
+      "repo": "Crate"
+    }
+  ]
 }
