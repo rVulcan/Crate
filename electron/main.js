@@ -15,6 +15,10 @@ const TYPES = {
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
 };
 
+// A music app should be allowed to start audio: Spotify's player starts a moment after your click, which
+// Chromium's autoplay rule treats as "no user gesture" and silently mutes.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 // Drop the "Electron/x" and "Crate/x" parts so Spotify sees a normal Chrome browser.
 app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/i, '').replace(/ crate\/\S+/i, '');
 
