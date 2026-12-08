@@ -63,7 +63,9 @@ async function api(path, opts = {}) {
   });
   if (r.status === 204 || r.status === 202) return null;
   const txt = await r.text();
-  const j = txt ? JSON.parse(txt) : null;
+  // Player commands (play/pause/seek/volume) sometimes answer with plain text, not JSON: treat that as success.
+  let j = null;
+  try { j = txt ? JSON.parse(txt) : null; } catch { j = null; }
   if (!r.ok) {
     if (r.status === 403 && /premium/i.test(txt)) throw new Error('Spotify playback needs a Premium account.');
     if (r.status === 404 && path.startsWith('/me/player')) throw new Error('No Spotify device found. Open the Spotify app, play anything for a second, then try again.');
@@ -153,6 +155,7 @@ function startPoll() {
 // Pick the Spotify app on *this* device. Previously the last-active device won, so songs could start on
 // your phone (or another PC) while the Spotify app here stayed silent until "listen on this device".
 let connectDev = null;
+const devQ = sep => connectDev ? `${sep}device_id=${connectDev}` : '';
 async function connectDevice() {
   const { devices = [] } = await api('/me/player/devices');
   const usable = devices.filter(x => !x.is_restricted && x.name !== 'Crate');
@@ -167,8 +170,7 @@ let volTimer = null;
 function connectVolume(v) {
   clearTimeout(volTimer);
   volTimer = setTimeout(() => {
-    const dev = connectDev ? `&device_id=${connectDev}` : '';
-    api(`/me/player/volume?volume_percent=${Math.round(v * 100)}${dev}`, { method: 'PUT' }).catch(() => {});
+    api(`/me/player/volume?volume_percent=${Math.round(v * 100)}${devQ('&')}`, { method: 'PUT' }).catch(() => {});
   }, 250);
 }
 
@@ -332,17 +334,17 @@ export const spotify = {
   pause() {
     snap.paused = true;
     if (mode === 'remote') return capCall('SpotifyRemote', 'pause');
-    return mode === 'sdk' ? sdk?.pause() : api('/me/player/pause', { method: 'PUT' });
+    return mode === 'sdk' ? sdk?.pause() : api(`/me/player/pause${devQ('?')}`, { method: 'PUT' });
   },
   resume() {
     snap.paused = false; snap.at = Date.now();
     if (mode === 'remote') return capCall('SpotifyRemote', 'resume');
-    return mode === 'sdk' ? sdk?.resume() : api('/me/player/play', { method: 'PUT' });
+    return mode === 'sdk' ? sdk?.resume() : api(`/me/player/play${devQ('?')}`, { method: 'PUT' });
   },
   seek(ms) {
     snap.position = ms; snap.at = Date.now();
     if (mode === 'remote') return capCall('SpotifyRemote', 'seek', { position: Math.round(ms) });
-    return mode === 'sdk' ? sdk?.seek(ms) : api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' });
+    return mode === 'sdk' ? sdk?.seek(ms) : api(`/me/player/seek?position_ms=${Math.round(ms)}${devQ('&')}`, { method: 'PUT' });
   },
   stop() { playingUri = null; current = null; clearInterval(poll); if (!snap.paused) Promise.resolve(this.pause()).catch(() => {}); snap.paused = true; },
   setVolume(v) {
