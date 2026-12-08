@@ -950,7 +950,7 @@ function renderServices() {
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
     <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
   <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
-    ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>.</p>` : ''}
+    ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>, then Save and restart Crate.</p>${localStorage.getItem('crate.spotify.remoteErr') ? `<p>Last direct-connection error from the Spotify app: <code>${esc(localStorage.getItem('crate.spotify.remoteErr'))}</code></p>` : ''}` : ''}
     ${spotify.ready() ? `<p>Your playlists and Liked Songs sync into Crate. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
     <label class="check"><input type="checkbox" id="spAuto" ${autoSync() ? 'checked' : ''}> Sync automatically</label>
     <div class="row2"><button class="btn" id="spSync" ${syncing ? 'disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn alt" id="spOut">Disconnect</button></div>` : `

@@ -305,6 +305,7 @@ dialog>.ghost{width:100%}
   .bar{grid-row:2;height:var(--bar);padding:0 10px;border-top:0}
   .barrow{grid-template-columns:minmax(0,1fr) auto}
   .time,#shuffle,#repeat,.ctrls [data-ctl=prev]{display:none}
+  .seek::-webkit-slider-thumb{opacity:0!important}
   #v-library{padding:8px 10px 0}
   .lib{display:block;position:relative;height:100%;overflow:hidden}
   .libside{height:100%;background:none;padding:6px 0 0}

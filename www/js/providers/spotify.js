@@ -144,10 +144,12 @@ async function useRemote() {
   try {
     await capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK });
     if (!remoteListening) { capListen('SpotifyRemote', 'playerState', onRemoteState); remoteListening = true; }
+    try { localStorage.removeItem('crate.spotify.remoteErr'); } catch {}
     return true;
   } catch (e) {
     const m = String(e?.message || e);
     console.warn('Spotify App Remote failed:', m);
+    try { localStorage.setItem('crate.spotify.remoteErr', m.slice(0, 200)); } catch {}
     if (/not installed|CouldNotFindSpotifyApp/i.test(m)) throw new Error('Install the Spotify app (signed in with Premium) so Crate can play Spotify songs.');
     if (/not implemented|UNIMPLEMENTED|plugin is not/i.test(m)) { remoteMissing = true; return false; }
     if (/UserNotAuthorized|AUTHENTICATION|authoriz/i.test(m)) {
@@ -386,7 +388,26 @@ export const spotify = {
     if (mode !== 'sdk' || sdkBroken) { mode = 'connect'; dev = await connectDevice(); startPoll(); }
     playingUri = t.uri; startedAt = Date.now(); sawOurs = false;
     snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
-    await api(`/me/player/play?device_id=${dev}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
+    const playOn = id => api(`/me/player/play?device_id=${id}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
+    try { await playOn(dev); }
+    catch (e) {
+      if (mode !== 'connect' || e.status !== 404) throw e;
+      // The Spotify app is listed but asleep. Wake it (on Android, open it), hand playback to it, try again.
+      if (capacitor) {
+        window.dispatchEvent(new CustomEvent('crate:info', { detail: 'Waking up Spotify… come back to Crate once it opens.' }));
+        await capCall('SpotifyRemote', 'launch').catch(() => {});
+      }
+      for (let i = 0; i < 8; i++) {
+        await new Promise(r => setTimeout(r, 1500));
+        try {
+          const d = await findDevice(); if (!d) continue;
+          connectDev = dev = d.id;
+          await api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [dev], play: false }) }).catch(() => {});
+          await playOn(dev); return;
+        } catch (e2) { if (e2.status !== 404) throw e2; }
+      }
+      throw new Error('Spotify didn\'t respond. Open the Spotify app, play any song for a moment, then try again in Crate.');
+    }
   },
   pause() {
     snap.paused = true;
