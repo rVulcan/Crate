@@ -6,13 +6,16 @@ import { subsonic } from './providers/subsonic.js';
 import { jellyfin } from './providers/jellyfin.js';
 import { plex } from './providers/plex.js';
 import { radio } from './providers/radio.js';
+import { audius } from './providers/audius.js';
+import { jamendo } from './providers/jamendo.js';
+import { soundcloud } from './providers/soundcloud.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
 
 /* ================= basics ================= */
-const P = { spotify, youtube, apple, subsonic, jellyfin, plex, radio, local };
-const ORDER = ['spotify', 'subsonic', 'jellyfin', 'plex', 'youtube', 'apple', 'radio', 'local'];
+const P = { spotify, youtube, apple, subsonic, jellyfin, plex, soundcloud, audius, jamendo, radio, local };
+const ORDER = ['spotify', 'subsonic', 'jellyfin', 'plex', 'soundcloud', 'youtube', 'audius', 'jamendo', 'apple', 'radio', 'local'];
 // Your own servers. Each gets the same Services card: address, username, password, Copy playlists, Disconnect.
 const SERVERS = [
   { p: subsonic, k: 'ss', from: 'your music server', ph: 'http://192.168.1.20:4533' },
@@ -528,7 +531,7 @@ async function loadPage(p) {
   // No artist pages for this source (YouTube, your files, older saved songs): build one from what's available.
   const name = p.name || '';
   if (p.provider === 'local') return { provider: 'local', name, tracks: local.all().filter(t => t.artist.toLowerCase() === name.toLowerCase()), note: 'Songs from your files' };
-  for (const prov of [p.provider, 'spotify', 'subsonic', 'jellyfin', 'plex', 'apple']) {   // find the artist on a service that has artist pages
+  for (const prov of [p.provider, 'spotify', 'subsonic', 'jellyfin', 'plex', 'soundcloud', 'audius', 'jamendo', 'apple']) {   // find the artist on a service that has artist pages
     if (!P[prov]?.artist || !P[prov].ready()) continue;
     const r = await P[prov].searchAll(name).catch(() => null);
     const a = r?.artists?.find(x => x.name.toLowerCase() === name.toLowerCase()) || r?.artists?.[0];
@@ -1026,6 +1029,19 @@ function renderServices() {
   ${SERVERS.map(serverCard).join('')}
   <div class="set"><h3>${dot('radio')}Radio</h3><span class="status ${radio.ready() ? 'ok' : ''}">${radio.ready() ? 'On' : 'Off'}</span><p>${radio.blurb}</p>
     <label class="check"><input type="checkbox" id="radioOn" ${radio.ready() ? 'checked' : ''}> Show radio stations when you search</label></div>
+  <div class="set"><h3>${dot('audius')}Audius</h3><span class="status ${audius.ready() ? 'ok' : ''}">${audius.ready() ? 'On' : 'Off'}</span><p>${audius.blurb}</p>
+    <label class="check"><input type="checkbox" id="auOn" ${audius.ready() ? 'checked' : ''}> Include Audius when you search</label></div>
+  <div class="set"><h3>${dot('jamendo')}Jamendo</h3>${st(jamendo.ready())}<p>${jamendo.blurb} Get one free at <code>devportal.jamendo.com</code> (personal, non-commercial use).</p>
+    <label for="jmId">Jamendo client ID</label>
+    <input type="text" id="jmId" value="${esc(jamendo.getClient())}" placeholder="8-character client ID" spellcheck="false">
+    <button class="btn" id="jmSave">${jamendo.ready() ? 'Update client ID' : 'Save client ID'}</button>${jamendo.ready() ? '<p>Music from Jamendo is shared under Creative Commons licenses.</p>' : ''}</div>
+  <div class="set"><h3>${dot('soundcloud')}SoundCloud</h3>${st(soundcloud.ready())}<p>${soundcloud.blurb}</p>
+    ${soundcloud.ready() ? `<p>Using SoundCloud app <code>${esc(soundcloud.info().id)}</code>.</p><button class="btn alt" id="scOut">Disconnect</button>` : `
+    <label for="scId">SoundCloud client ID</label>
+    <input type="text" id="scId" spellcheck="false" autocomplete="off">
+    <label for="scSecret">SoundCloud client secret</label>
+    <input type="password" id="scSecret" autocomplete="off">
+    <button class="btn" id="scIn">Connect SoundCloud</button>`}</div>
   <div class="set"><h3>${dot('youtube')}YouTube</h3>${st(youtube.ready())}<p>${youtube.blurb}</p>
     <label for="ytKey">YouTube Data API v3 key</label>
     <input type="text" id="ytKey" value="${esc(youtube.getKey())}" placeholder="AIza…" spellcheck="false">
@@ -1053,6 +1069,14 @@ function renderServices() {
   });
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
   SERVERS.forEach(bindServer);
+  $('#auOn')?.addEventListener('change', e => { audius.setOn(e.target.checked); toast(e.target.checked ? 'Audius songs will show in search' : 'Audius hidden from search'); renderServices(); });
+  $('#jmSave')?.addEventListener('click', () => { jamendo.setClient($('#jmId').value); toast(jamendo.ready() ? 'Jamendo client ID saved' : 'Jamendo client ID removed'); renderServices(); });
+  $('#scIn')?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    try { await soundcloud.connect($('#scId').value, $('#scSecret').value); toast('SoundCloud connected'); renderServices(); }
+    catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $('#scOut')?.addEventListener('click', () => { soundcloud.disconnect(); toast('SoundCloud disconnected'); renderServices(); });
   $('#radioOn')?.addEventListener('change', e => { radio.setOn(e.target.checked); toast(e.target.checked ? 'Radio stations will show in search' : 'Radio stations hidden from search'); renderServices(); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
