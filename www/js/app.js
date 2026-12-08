@@ -227,9 +227,8 @@ function renderLibList() {
   const kind = S.view, f = S.libFilter[kind].toLowerCase();
   const all = collections(kind);
   const shown = f ? all.filter(c => `${c.name} ${c.by || ''}`.toLowerCase().includes(f)) : all;
-  const removed = kind === 'albums' ? S.hidden.albums.length : S.hidden.playlists.length;
   const empty = `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? 'Albums appear here as you like songs, add them to playlists, or save albums from album pages.' : 'No playlists yet.'}</div>`;
-  const foot = removed ? `<div class="libfoot">${removed} removed from your library · <button data-restore="${kind}">Restore</button></div>` : '';
+  const foot = '';   // restoring removed items lives in Settings → Library
   const wheelOn = S.libView === 'wheel';
   $('#vWheel').classList.toggle('on', wheelOn); $('#vList').classList.toggle('on', !wheelOn);
   $('#libList').hidden = wheelOn; $('#libWheel').hidden = !wheelOn;
@@ -957,7 +956,7 @@ function renderServices() {
   <div class="set"><h3>${dot('local')}This device</h3><span class="status ${local.count() ? 'ok' : ''}">${local.count()} files loaded</span><p>${local.blurb}</p>
     <button class="btn" id="addFiles">Add music files</button></div>
   <div class="set"><h3>Library</h3><p>${removedCount ? `${removedCount} item${removedCount === 1 ? '' : 's'} removed from Crate's library (playlists, albums, songs). Removing never changes Spotify.` : 'Nothing removed. Use the ⋯ menu on a playlist, album or song to remove it from Crate.'}</p>
-    ${removedCount ? '<button class="btn alt" id="restoreAll">Restore everything</button>' : ''}</div>`;
+    ${removedCount ? `<div class="row2">${h.playlists.length ? `<button class="btn alt" data-restore="playlists">Restore ${h.playlists.length} playlist${h.playlists.length === 1 ? '' : 's'}</button>` : ''}${h.albums.length ? `<button class="btn alt" data-restore="albums">Restore ${h.albums.length} album${h.albums.length === 1 ? '' : 's'}</button>` : ''}<button class="btn alt" id="restoreAll">Restore everything</button></div>` : ''}</div>`;
   $$('#services [data-bg]').forEach(b => b.onclick = () => {
     if (b.dataset.bg === 'photo' && !$('#bgPhoto').style.backgroundImage) return $('#photoIn').click();
     background.setMode(b.dataset.bg); if (b.dataset.bg === 'visual') viz.listen(); renderServices();
@@ -972,6 +971,7 @@ function renderServices() {
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
   $('#addFiles').onclick = () => $('#files').click();
   $('#restoreAll')?.addEventListener('click', () => restoreHidden('all'));
+  $$('#services [data-restore]').forEach(b => b.onclick = () => restoreHidden(b.dataset.restore));
 }
 $('#photoIn').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
