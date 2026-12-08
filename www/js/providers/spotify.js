@@ -4,7 +4,11 @@
 const K = { id: 'crate.spotify.client', tok: 'crate.spotify.token', ver: 'crate.spotify.verifier' };
 const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative';
 const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-export const redirectUri = location.origin + location.pathname.replace(/index\.html$/, '');
+// Installed desktop/Android builds (Tauri, Capacitor) lack the DRM Spotify's in-page player needs.
+const native = !!(window.__TAURI_INTERNALS__ || window.Capacitor?.isNativePlatform?.());
+const connect = mobile || native;  // true: remote-control the Spotify app instead of playing in Crate
+// location.origin is "null" for app schemes like tauri://, so build it by hand.
+export const redirectUri = `${location.protocol}//${location.host}${location.pathname.replace(/index\.html$/, '')}`;
 
 let sdk, deviceId, sdkP, onEnded = () => {}, vol = 0.8;
 let snap = { position: 0, duration: 0, paused: true, at: 0, uri: null };
@@ -40,7 +44,7 @@ async function api(path, opts = {}) {
   const j = txt ? JSON.parse(txt) : null;
   if (!r.ok) {
     if (r.status === 403 && /premium/i.test(txt)) throw new Error('Spotify playback needs a Premium account.');
-    if (r.status === 404 && path.startsWith('/me/player')) throw new Error('No Spotify device found. Open the Spotify app on this phone, play anything for a second, then try again.');
+    if (r.status === 404 && path.startsWith('/me/player')) throw new Error('No Spotify device found. Open the Spotify app, play anything for a second, then try again.');
     throw new Error(`Spotify: ${j?.error?.message || r.status}`);
   }
   return j;
@@ -92,17 +96,17 @@ function startPoll() {
 
 async function connectDevice() {
   const { devices } = await api('/me/player/devices');
-  const d = devices.find(x => x.is_active) || devices.find(x => x.type === 'Smartphone') || devices[0];
-  if (!d) throw new Error('No Spotify device found. Open the Spotify app on this phone, play anything for a second, then try again.');
+  const d = devices.find(x => x.is_active) || devices.find(x => x.type === (mobile ? 'Smartphone' : 'Computer')) || devices[0];
+  if (!d) throw new Error(`No Spotify device found. Open the Spotify app on this ${mobile ? 'phone' : 'computer'}, play anything for a second, then try again.`);
   return d.id;
 }
 
 export const spotify = {
   id: 'spotify', name: 'Spotify', color: 'var(--spotify)',
-  blurb: mobile
-    ? 'Search Spotify here; songs play through the Spotify app on this phone (Spotify does not allow in-browser playback on mobile). Needs Premium.'
+  blurb: connect
+    ? `Search Spotify here; songs play through the Spotify app on this ${mobile ? 'phone' : 'computer'}, which Crate controls. Keep Spotify open in the background. Needs Premium.`
     : 'Search and play Spotify inside Crate. Needs Spotify Premium and your own free Spotify developer app.',
-  mobile,
+  mobile, connect,
   ready: () => !!tokenData(),
   getClient: () => localStorage.getItem(K.id) || '',
   setEnded(fn) { onEnded = fn; },
@@ -163,17 +167,17 @@ export const spotify = {
 
   async play(t) {
     let dev;
-    if (mobile) { dev = await connectDevice(); startPoll(); }
+    if (connect) { dev = await connectDevice(); startPoll(); }
     else { await loadSdk(); dev = deviceId; sdk.activateElement?.(); }
     playingUri = t.uri; startedAt = Date.now();
     snap = { position: 0, duration: t.duration, paused: false, at: Date.now(), uri: t.uri };
     await api(`/me/player/play?device_id=${dev}`, { method: 'PUT', body: JSON.stringify({ uris: [t.uri] }) });
   },
-  pause() { snap.paused = true; return mobile ? api('/me/player/pause', { method: 'PUT' }) : sdk?.pause(); },
-  resume() { snap.paused = false; snap.at = Date.now(); return mobile ? api('/me/player/play', { method: 'PUT' }) : sdk?.resume(); },
-  seek(ms) { snap.position = ms; snap.at = Date.now(); return mobile ? api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' }) : sdk?.seek(ms); },
+  pause() { snap.paused = true; return connect ? api('/me/player/pause', { method: 'PUT' }) : sdk?.pause(); },
+  resume() { snap.paused = false; snap.at = Date.now(); return connect ? api('/me/player/play', { method: 'PUT' }) : sdk?.resume(); },
+  seek(ms) { snap.position = ms; snap.at = Date.now(); return connect ? api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' }) : sdk?.seek(ms); },
   stop() { playingUri = null; clearInterval(poll); if (!snap.paused) this.pause()?.catch?.(() => {}); snap.paused = true; },
-  setVolume(v) { vol = v; if (!mobile) sdk?.setVolume(v); },
+  setVolume(v) { vol = v; if (!connect) sdk?.setVolume(v); },
   state() {
     const pos = snap.paused ? snap.position : snap.position + (Date.now() - snap.at);
     return { position: Math.min(pos, snap.duration || pos), duration: snap.duration, paused: snap.paused };

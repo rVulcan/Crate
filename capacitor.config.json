@@ -1,0 +1,13 @@
+{
+  "appId": "app.crate.player",
+  "appName": "Crate",
+  "webDir": "www",
+  "server": {
+    "hostname": "crate.app",
+    "androidScheme": "https",
+    "allowNavigation": ["accounts.spotify.com", "*.spotify.com", "*.scdn.co", "challenges.cloudflare.com"]
+  },
+  "android": {
+    "backgroundColor": "#121214"
+  }
+}
