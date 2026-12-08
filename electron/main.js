@@ -49,7 +49,8 @@ function createWindow(port) {
     width: 1280, height: 840, minWidth: 380, minHeight: 600,
     backgroundColor: '#121214', autoHideMenuBar: true, title: 'Crate',
     icon: path.join(WWW, 'icons', 'icon-512.png'),
-    webPreferences: { contextIsolation: true, sandbox: true },
+    // preload runs in Spotify's player frame too (nodeIntegrationInSubFrames only means "run preload in sub-frames" here; Node stays off)
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), nodeIntegrationInSubFrames: true },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   // Ctrl+Shift+I opens developer tools, handy for seeing why Spotify refuses playback.

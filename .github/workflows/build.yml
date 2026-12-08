@@ -107,7 +107,7 @@ jobs:
           # Stage a self-contained project with no dependencies (the repo's package.json lists Android tooling)
           mkdir -p electron-app/electron
           cp -r www electron-app/www
-          cp electron/main.js electron-app/electron/
+          cp electron/main.js electron/preload.js electron-app/electron/
           cp electron/builder.json electron/after-pack.js electron-app/
           cp assets/logo.png electron-app/logo.png
           printf '{"name":"crate","productName":"Crate","version":"1.0.0","description":"Crate music player","author":"Crate","repository":"https://github.com/rVulcan/Crate","main":"electron/main.js"}' > electron-app/package.json
