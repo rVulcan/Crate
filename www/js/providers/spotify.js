@@ -15,19 +15,29 @@ export const redirectUri = capacitor ? APP_LINK
   : `${location.protocol}//${location.host}${location.pathname.replace(/index\.html$/, '')}`;
 
 // Call a Capacitor plugin (Browser, App) without a bundler: use its proxy if present, else the raw bridge.
+// Native plugins (Android). Use Capacitor's registerPlugin proxy (the supported way since Capacitor 3);
+// window.Capacitor.Plugins is a legacy object that may not route calls for plugins with no JavaScript package.
+const capPlugins = {};
+function capPlugin(name) {
+  const C = window.Capacitor;
+  if (!C) return null;
+  if (!capPlugins[name]) capPlugins[name] = typeof C.registerPlugin === 'function' ? C.registerPlugin(name) : C.Plugins?.[name];
+  return capPlugins[name];
+}
 export function capCall(plugin, method, opts = {}) {
   const C = window.Capacitor;
-  const p = C?.Plugins?.[plugin];
+  const p = capPlugin(plugin);
   if (p && typeof p[method] === 'function') return Promise.resolve(p[method](opts));
   if (C?.nativePromise) return C.nativePromise(plugin, method, opts);
   return Promise.reject(new Error(`${plugin} plugin unavailable`));
 }
 export function capListen(plugin, eventName, cb) {
   const C = window.Capacitor;
-  const p = C?.Plugins?.[plugin];
+  const p = capPlugin(plugin);
   if (p && typeof p.addListener === 'function') return p.addListener(eventName, cb);
   if (C?.nativeCallback) return C.nativeCallback(plugin, 'addListener', { eventName }, cb);
 }
+const withTimeout = (promise, ms, what) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer after ${ms / 1000}s`)), ms))]);
 
 let sdk, deviceId, sdkP, onEnded = () => {}, vol = 0.8;
 let mode = null, current = null, sdkBroken = false, remoteListening = false, remoteMissing = false;
@@ -144,7 +154,7 @@ function onRemoteState(st) {
 async function useRemote() {
   if (!capacitor || remoteMissing) return false;
   try {
-    await capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK });
+    await withTimeout(capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK }), 20000, 'Spotify app connection');
     if (!remoteListening) { capListen('SpotifyRemote', 'playerState', onRemoteState); remoteListening = true; }
     try { localStorage.removeItem('crate.spotify.remoteErr'); } catch {}
     return true;
@@ -266,11 +276,15 @@ export const spotify = {
   // Settings → "Test connection to the Spotify app" (Android): try the direct link now and report exactly what happened.
   async testRemote() {
     if (!capacitor) return 'Only available in the Android app.';
-    const lines = [`Current mode: ${mode || 'not started'}${remoteMissing ? ' (direct link given up for this session)' : ''}`];
-    try { const r = await capCall('SpotifyRemote', 'isInstalled'); lines.push(`Spotify app installed: ${r?.installed ? 'yes' : 'no'}`); }
-    catch (e) { lines.push(`Crate's Spotify bridge is missing from this build: ${e?.message || e}`); return lines.join('\n'); }
+    const C = window.Capacitor, legacy = C?.Plugins?.SpotifyRemote;
+    const lines = [
+      `Current mode: ${mode || 'not started'}${remoteMissing ? ' (direct link given up for this session)' : ''}`,
+      `Bridge: registerPlugin ${typeof C?.registerPlugin}, legacy plugin ${legacy ? Object.keys(legacy).slice(0, 8).join(',') || 'empty' : 'missing'}, nativePromise ${typeof C?.nativePromise}`,
+    ];
+    try { const r = await withTimeout(capCall('SpotifyRemote', 'isInstalled'), 6000, 'isInstalled'); lines.push(`Spotify app installed: ${r?.installed ? 'yes' : 'no'}`); }
+    catch (e) { lines.push(`Bridge check failed: ${e?.message || e}`); return lines.join('\n'); }
     try {
-      await capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK });
+      await withTimeout(capCall('SpotifyRemote', 'connect', { clientId: localStorage.getItem(K.id), redirectUri: APP_LINK }), 25000, 'connect');
       if (!remoteListening) { capListen('SpotifyRemote', 'playerState', onRemoteState); remoteListening = true; }
       remoteMissing = false; mode = null;
       try { localStorage.removeItem('crate.spotify.remoteErr'); } catch {}
