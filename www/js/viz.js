@@ -14,6 +14,7 @@ const data = new Uint8Array(512);
 let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0, lastStyle = '';
 const sparks = [];
 const t0 = performance.now();
+let lastFrame = 0;
 
 export const canHear = () => !!window.crateWin?.loopback;
 
@@ -176,8 +177,10 @@ const draw = {
     }
   },
 
-  // sun = bass; hills from the back: highs, high mids, low mids, and the front hill = bass
-  horizon(t, Wd, Ht, mn, B) {
+  // sun = bass; hills from the back: highs, high mids, low mids, and the front hill = bass.
+  // Each hill keeps its own smoothed outline (across the screen and over time) and is drawn as a curve,
+  // so it rolls with the music instead of twitching.
+  horizon(t, Wd, Ht, mn, B, dt) {
     clear(); g.globalCompositeOperation = 'source-over';
     const sky = g.createLinearGradient(0, 0, 0, Ht);
     sky.addColorStop(0, rgba(mix(bg, cols[0], 0.35), 1)); sky.addColorStop(0.7, rgba(mix(bg, cols[1], 0.6), 1));
@@ -185,17 +188,27 @@ const draw = {
     g.globalCompositeOperation = 'lighter';
     glowAt(Wd * 0.66, Ht * 0.42, mn * (0.3 + B[0] * 0.3), lift(cols[2], 1.4), 0.5 + B[0] * 0.4);
     g.globalCompositeOperation = 'source-over';
+    const N = HILL_PTS, ease = 1 - Math.pow(1 - 0.12, dt / 16.7);
     for (let k = 0; k < 4; k++) {
-      const bi = 3 - k, band = BANDS[bi], e = B[bi];
+      const bi = 3 - k, band = BANDS[bi], e = B[bi], hill = hills[k];
       const base = Ht * (0.55 + k * 0.11), amp = Ht * (0.04 + k * 0.012) * (1 + e * 0.5), shade = 0.75 - k * 0.17;
-      g.beginPath(); g.moveTo(0, Ht);
-      for (let s = 0; s <= 80; s++) {
-        const u = s / 80, x = u * Wd;
-        const y = base - Math.sin(u * (4 + k) + k * 1.7 + t * 0.05 * (k + 1)) * amp - Math.sin(u * 13 + k * 3) * amp * 0.3
-          - soft((u + k * 0.13) % 1, band.lo, band.hi) * band.gain * Ht * 0.07 - e * Ht * 0.03;
-        g.lineTo(x, y);
+      // music part of the outline: the band's spectrum laid out as a smooth back-and-forth (no seams)
+      for (let i = 0; i <= N; i++) {
+        const u = i / N, target = soft(tri(u * 1.6 + k * 0.37 + t * 0.015), band.lo, band.hi) * band.gain;
+        hill[i] += (target - hill[i]) * ease;
       }
-      g.lineTo(Wd, Ht); g.closePath();
+      for (let pass = 0; pass < 2; pass++) for (let i = 1; i < N; i++) hill[i] = (hill[i - 1] + hill[i] * 2 + hill[i + 1]) / 4;
+      const y = i => {
+        const u = i / N;
+        return base - Math.sin(u * (4 + k) + k * 1.7 + t * 0.05 * (k + 1)) * amp - Math.sin(u * 13 + k * 3 + t * 0.03) * amp * 0.25
+          - hill[i] * Ht * 0.07 - e * Ht * 0.03;
+      };
+      g.beginPath(); g.moveTo(0, Ht); g.lineTo(0, y(0));
+      for (let i = 0; i < N; i++) {                                      // curve through the midpoints: no corners
+        const x0 = i / N * Wd, x1 = (i + 1) / N * Wd, y0 = y(i), y1 = y(i + 1);
+        g.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
+      }
+      g.lineTo(Wd, y(N)); g.lineTo(Wd, Ht); g.closePath();
       g.fillStyle = rgba(lift(mix(bg, cols[(k + 1) % 3], shade * 0.8), 1 + e * 0.35), 1);
       g.fill();
     }
@@ -243,13 +256,17 @@ const draw = {
   },
 };
 const motes = [];
+const HILL_PTS = 48;
+const hills = Array.from({ length: 4 }, () => new Float32Array(HILL_PTS + 1));
+const tri = x => 1 - Math.abs((((x % 2) + 2) % 2) - 1);     // 0→1→0→1… with no jumps
 // The four bands (bins are about 47 Hz each): bass, low mids, high mids, highs, with extra boost for the quieter highs.
 const BANDS = [{ lo: 1, hi: 5, gain: 1 }, { lo: 5, hi: 20, gain: 1.15 }, { lo: 20, hi: 60, gain: 1.6 }, { lo: 60, hi: 180, gain: 2.6 }];
 const bandLvl = [0, 0, 0, 0];
-function bandLevels() {
+function bandLevels(dt = 16.7) {
+  const up = 1 - Math.pow(0.5, dt / 16.7), down = 1 - Math.pow(0.9, dt / 16.7);   // same feel at 60, 120 or 144 Hz
   BANDS.forEach((band, k) => {
     const e = Math.min(1.4, avg(band.lo, band.hi) * band.gain);
-    bandLvl[k] += (e - bandLvl[k]) * (e > bandLvl[k] ? 0.5 : 0.1);   // quick to rise, slow to fall
+    bandLvl[k] += (e - bandLvl[k]) * (e > bandLvl[k] ? up : down);   // quick to rise, slow to fall
   });
   return bandLvl;
 }
@@ -262,9 +279,9 @@ function frame(now) {
   raf = requestAnimationFrame(frame);
   if (document.hidden || !g) return;
   if (now - colAt > 250) { colAt = now; readColors(); }
-  const t = (now - t0) / 1000;
+  const t = (now - t0) / 1000, dt = Math.min(64, Math.max(1, now - (lastFrame || now))); lastFrame = now;
   spectrum(t);
-  (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), bandLevels());
+  (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), bandLevels(dt), dt);
   lastStyle = style;
 }
 
