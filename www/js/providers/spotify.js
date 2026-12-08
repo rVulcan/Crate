@@ -4,7 +4,7 @@
 //  - 'sdk'     Desktop: Spotify's Web Playback SDK plays inside Crate (needs Widevine DRM, e.g. the Electron build)
 //  - 'connect' Fallback: control a running Spotify app through the Web API
 const K = { id: 'crate.spotify.client', tok: 'crate.spotify.token', ver: 'crate.spotify.verifier' };
-const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative';
+const SCOPES = 'app-remote-control streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-library-read playlist-read-private playlist-read-collaborative';
 const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 // Android app (Capacitor): Spotify's login stalls inside the app's built-in browser, so sign-in opens in
 // Chrome (a Custom Tab) and Spotify sends you back with the crate://callback app link.
@@ -57,7 +57,7 @@ async function tokenRequest(body) {
   const j = await r.json();
   if (!r.ok) throw new Error(`Spotify sign-in: ${j.error_description || j.error}`);
   const prev = tokenData() || {};
-  localStorage.setItem(K.tok, JSON.stringify({ access: j.access_token, refresh: j.refresh_token || prev.refresh, exp: Date.now() + (j.expires_in - 60) * 1000 }));
+  localStorage.setItem(K.tok, JSON.stringify({ access: j.access_token, refresh: j.refresh_token || prev.refresh, exp: Date.now() + (j.expires_in - 60) * 1000, scope: j.scope || prev.scope || '' }));
 }
 
 async function token() {
@@ -273,6 +273,11 @@ export const spotify = {
   mobile,
   get connect() { return mode ? mode !== 'sdk' : !sdkPossible(); },
   get mode() { return mode || 'not started'; },
+  // Signed in before Crate asked for permission to control the Spotify app (needed on Android): sign in again once.
+  needsRemoteScope() {
+    if (!capacitor) return false;
+    try { const t = JSON.parse(localStorage.getItem(K.tok) || 'null'); return !!t && !/app-remote-control/.test(t.scope || ''); } catch { return false; }
+  },
   // Settings → "Test connection to the Spotify app" (Android): try the direct link now and report exactly what happened.
   async testRemote() {
     if (!capacitor) return 'Only available in the Android app.';
