@@ -2,7 +2,7 @@
 // can play inside Crate.
 // To look like an ordinary website to Spotify, the app is served from a private local web address
 // (http://127.0.0.1:43117/, which Spotify accepts as a redirect URI) and reports a plain Chrome user agent.
-const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer } = require('electron');
+const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer, dialog } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -38,11 +38,16 @@ function startServer() {
       res.end(data);
     });
   });
+  // Each attempt cleans up after itself. Before, a failed attempt left its "listening" callback behind, so when
+  // the next port worked Crate still opened the first (busy) port and showed whatever else was running there.
   return new Promise((resolve, reject) => {
     const tryPort = i => {
       if (i >= PORTS.length) return reject(new Error('No free port for Crate'));
-      server.once('error', () => tryPort(i + 1));
-      server.listen(PORTS[i], '127.0.0.1', () => resolve(PORTS[i]));
+      const onError = () => { server.off('listening', onListening); tryPort(i + 1); };
+      const onListening = () => { server.off('error', onError); resolve(PORTS[i]); };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(PORTS[i], '127.0.0.1');
     };
     tryPort(0);
   });
@@ -57,7 +62,8 @@ function createWindow(port) {
     // preload runs in Spotify's player frame too (nodeIntegrationInSubFrames only means "run preload in sub-frames" here; Node stays off)
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), nodeIntegrationInSubFrames: true },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  // Only web links open in the browser; anything else (file:, custom app schemes) is ignored.
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   // Ctrl+Shift+I opens developer tools, handy for seeing why Spotify refuses playback.
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win.webContents.toggleDevTools();
@@ -93,4 +99,12 @@ app.whenReady().then(async () => {
   allowLoopback();
   const port = await startServer();
   createWindow(port);
+  // Crate's library and Spotify sign-in belong to its usual address. On a backup port they look empty.
+  if (port !== PORTS[0]) {
+    dialog.showMessageBox(win, {
+      type: 'warning', title: 'Crate',
+      message: 'Another program is using Crate\'s usual address.',
+      detail: `Port ${PORTS[0]} is busy, so Crate opened on ${port}. Your playlists and Spotify sign-in are saved under the usual address, so they won't show in this window. Close the other program (or restart the PC), then open Crate again.`,
+    }).catch(() => {});
+  }
 });
