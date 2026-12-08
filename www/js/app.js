@@ -618,7 +618,7 @@ async function playIndex(i) {
   saveQ(); renderNow(); markCurrent();
   if (S.view === 'queue') renderQueue();
   try {
-    curProvider.setVolume?.(S.volume); await curProvider.play(t);
+    curProvider.setVolume?.(S.volume); await curProvider.play(t); curProvider.setVolume?.(S.volume);
     if (t.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
   }
   catch (err) { toast(err.message || 'Could not play that track'); setPlayIcon(true); }

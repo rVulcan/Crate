@@ -150,11 +150,26 @@ function startPoll() {
   }, 1500);
 }
 
+// Pick the Spotify app on *this* device. Previously the last-active device won, so songs could start on
+// your phone (or another PC) while the Spotify app here stayed silent until "listen on this device".
+let connectDev = null;
 async function connectDevice() {
-  const { devices } = await api('/me/player/devices');
-  const d = devices.find(x => x.is_active) || devices.find(x => x.type === (mobile ? 'Smartphone' : 'Computer')) || devices[0];
-  if (!d) throw new Error(`No Spotify device found. Open the Spotify app on this ${mobile ? 'phone' : 'computer'}, play anything for a second, then try again.`);
+  const { devices = [] } = await api('/me/player/devices');
+  const usable = devices.filter(x => !x.is_restricted && x.name !== 'Crate');
+  const here = usable.filter(x => x.type === (mobile ? 'Smartphone' : 'Computer'));
+  const d = here.find(x => x.is_active) || here[0] || usable.find(x => x.is_active) || usable[0];
+  if (!d) throw new Error(`No Spotify device found. Open the Spotify app on this ${mobile ? 'phone' : 'computer'}, then try again.`);
+  connectDev = d.id;
   return d.id;
+}
+// Volume for the Spotify app being controlled (debounced so dragging the slider doesn't flood Spotify).
+let volTimer = null;
+function connectVolume(v) {
+  clearTimeout(volTimer);
+  volTimer = setTimeout(() => {
+    const dev = connectDev ? `&device_id=${connectDev}` : '';
+    api(`/me/player/volume?volume_percent=${Math.round(v * 100)}${dev}`, { method: 'PUT' }).catch(() => {});
+  }, 250);
 }
 
 // Spotify track -> Crate track (null for podcasts, local files and removed songs).
@@ -330,7 +345,12 @@ export const spotify = {
     return mode === 'sdk' ? sdk?.seek(ms) : api(`/me/player/seek?position_ms=${Math.round(ms)}`, { method: 'PUT' });
   },
   stop() { playingUri = null; current = null; clearInterval(poll); if (!snap.paused) Promise.resolve(this.pause()).catch(() => {}); snap.paused = true; },
-  setVolume(v) { vol = v; if (mode === 'sdk') sdk?.setVolume(v); },
+  setVolume(v) {
+    vol = v;
+    if (mode === 'sdk') sdk?.setVolume(v);
+    else if (mode === 'connect') connectVolume(v);
+    // Android (remote): use the phone's volume buttons; App Remote doesn't expose Spotify's volume.
+  },
   state() {
     const pos = snap.paused ? snap.position : snap.position + (Date.now() - snap.at);
     return { position: Math.min(pos, snap.duration || pos), duration: snap.duration, paused: snap.paused };
