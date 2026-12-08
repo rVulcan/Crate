@@ -20,7 +20,7 @@ public class SpotifyRemotePlugin extends Plugin {
     private SpotifyAppRemote remote;
 
     private static String msg(Throwable t) {
-        return t == null ? "Spotify error" : (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+        return t == null ? "Spotify error" : t.getClass().getSimpleName() + (t.getMessage() != null ? ": " + t.getMessage() : "");
     }
 
     // Open the Spotify app (used when Crate has to remote-control it and it isn't running yet).
@@ -50,19 +50,24 @@ public class SpotifyRemotePlugin extends Plugin {
                 .setRedirectUri(redirect)
                 .showAuthView(true)
                 .build();
-        SpotifyAppRemote.connect(getActivity(), params, new Connector.ConnectionListener() {
-            @Override
-            public void onConnected(SpotifyAppRemote r) {
-                remote = r;
-                remote.getPlayerApi().subscribeToPlayerState().setEventCallback(SpotifyRemotePlugin.this::emit);
-                call.resolve();
-            }
+        // Spotify's App Remote must be started from the app's main (UI) thread; Capacitor runs plugin
+        // methods on a background thread, where Spotify never answers.
+        getActivity().runOnUiThread(() -> {
+            if (remote != null) { SpotifyAppRemote.disconnect(remote); remote = null; }
+            SpotifyAppRemote.connect(getActivity(), params, new Connector.ConnectionListener() {
+                @Override
+                public void onConnected(SpotifyAppRemote r) {
+                    remote = r;
+                    remote.getPlayerApi().subscribeToPlayerState().setEventCallback(SpotifyRemotePlugin.this::emit);
+                    call.resolve();
+                }
 
-            @Override
-            public void onFailure(Throwable t) {
-                remote = null;
-                call.reject(msg(t));
-            }
+                @Override
+                public void onFailure(Throwable t) {
+                    remote = null;
+                    call.reject(msg(t));
+                }
+            });
         });
     }
 
