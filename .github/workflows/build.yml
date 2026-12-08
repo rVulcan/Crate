@@ -165,6 +165,39 @@ jobs:
           PY
           grep -c 'android:scheme="crate"' android/app/src/main/AndroidManifest.xml
 
+      # Galaxy Z Flip / Fold: let Crate run on the front screen (Flex Window) and move between screens without
+      # restarting (which would stop the music).
+      - name: Foldable and Flip front-screen support
+        run: |
+          python3 - <<'PY'
+          import re
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          m = re.search(r'<activity\b[^>]*>', s, re.S)
+          assert m, 'MainActivity not found'
+          tag = m.group(0)
+          new = tag
+          cm = re.search(r'android:configChanges="([^"]*)"', new)
+          want = ['orientation', 'keyboardHidden', 'keyboard', 'screenSize', 'smallestScreenSize', 'screenLayout', 'uiMode', 'density', 'navigation', 'locale']
+          if cm:
+              have = cm.group(1).split('|')
+              new = new.replace(cm.group(0), 'android:configChanges="%s"' % '|'.join(have + [w for w in want if w not in have]))
+          else:
+              new = new.replace('<activity', '<activity android:configChanges="%s"' % '|'.join(want), 1)
+          if 'resizeableActivity' not in new:
+              new = new.replace('<activity', '<activity android:resizeableActivity="true"', 1)
+          s = s.replace(tag, new, 1)
+          meta = ('<meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />'
+                  '<meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />'
+                  '<meta-data android:name="android.supports_size_changes" android:value="true" />')
+          if 'keepalive.density' not in s:
+              s = re.sub(r'(<application\b[^>]*>)', lambda mm: mm.group(1) + meta, s, count=1, flags=re.S)
+          open(p, 'w').write(s)
+          print(new)
+          PY
+          grep -c 'keepalive.density' android/app/src/main/AndroidManifest.xml
+          grep -c 'density' android/app/src/main/AndroidManifest.xml
+
       # Crate's bridge to the Spotify app (Spotify's official App Remote SDK), so Spotify starts in the background.
       - name: Add the Spotify bridge
         env:

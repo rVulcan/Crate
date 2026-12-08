@@ -73,7 +73,8 @@ function spectrum(t) {
   for (let i = 0; i < 200; i++) {
     const shape = Math.exp(-i / 55) * 0.85 + 0.08;
     const wob = 0.5 + 0.5 * Math.sin(t * 1.4 + i * 0.09) * Math.sin(t * 0.6 - i * 0.045);
-    const kick = i < 10 ? beat * 0.6 : i < 40 ? beat * 0.2 : 0;
+    const snare = Math.pow(Math.max(0, Math.sin(t * Math.PI * 0.95 + 1.2)), 10), hat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 3.8)), 4);
+    const kick = i < 6 ? beat * 0.7 : i < 20 ? beat * 0.15 : i < 60 ? snare * 0.35 : hat * 0.22;
     data[i] = Math.min(255, 255 * p * (shape * (0.45 + 0.4 * wob) + kick));
   }
 }
@@ -134,27 +135,33 @@ const draw = {
     doSparks(Wd, Ht, mn, h, t);
   },
 
-  // circular sound waves rippling out from the middle
-  rings(t, Wd, Ht, mn, { b, m, h }) {
+  // rings rippling out from the middle, each one moved by its own part of the sound:
+  // inner = bass, then low mids, high mids, and the outer ring = highs
+  rings(t, Wd, Ht, mn, { b }) {
     clear(); g.globalCompositeOperation = 'lighter';
     const cx = Wd * 0.5, cy = Ht * 0.5;
-    glowAt(cx, cy, mn * (0.55 + b * 0.35), cols[0], 0.35 + b * 0.4);
+    RING_BANDS.forEach((band, k) => {
+      const e = avg(band.lo, band.hi) * band.gain;
+      ringLvl[k] += (e - ringLvl[k]) * (e > ringLvl[k] ? 0.5 : 0.1);
+    });
+    glowAt(cx, cy, mn * (0.5 + ringLvl[0] * 0.4), cols[0], 0.3 + ringLvl[0] * 0.45);
     for (let k = 0; k < 4; k++) {
-      const r0 = mn * (0.16 + k * 0.085) * (1 + b * 0.25), n = 160, rot = t * (0.08 - k * 0.03);
+      const band = RING_BANDS[k], e = Math.min(1.3, ringLvl[k]);
+      const r0 = mn * (0.15 + k * 0.09) * (1 + e * 0.22), n = 160, rot = t * (0.08 - k * 0.035);
       g.beginPath();
       for (let s = 0; s <= n; s++) {
         const u = s / n, sym = u < 0.5 ? u * 2 : (1 - u) * 2;          // mirrored so the ring closes smoothly
-        const r = r0 + soft(sym, 2 + k * 6, 90 + k * 20) * mn * (0.1 + k * 0.025) + Math.sin(u * Math.PI * 6 + t * 1.4 + k) * mn * 0.006;
+        const r = r0 + soft(sym, band.lo, band.hi) * band.gain * mn * (0.05 + k * 0.012) + Math.sin(u * Math.PI * (4 + k * 2) + t * 1.4 + k) * mn * 0.005 * (0.4 + e);
         const a = u * Math.PI * 2 + rot;
         const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
         s ? g.lineTo(x, y) : g.moveTo(x, y);
       }
       g.closePath();
-      g.lineWidth = Math.max(1.2, mn * (0.007 - k * 0.0012));
-      g.strokeStyle = rgba(lift(cols[k % 3], 1.6), 0.55 - k * 0.1 + m * 0.2);
+      g.lineWidth = Math.max(1.2, mn * (0.004 + e * 0.006));
+      g.strokeStyle = rgba(lift(cols[k % 3], 1.5 + e * 0.5), 0.25 + e * 0.55);
       g.stroke();
     }
-    doSparks(Wd, Ht, mn, h * 0.6, t, 0.3);
+    doSparks(Wd, Ht, mn, ringLvl[3] * 0.5, t, 0.3);
   },
 
   // soft frequency bars standing on a glassy floor
@@ -241,6 +248,9 @@ const draw = {
   },
 };
 const motes = [];
+// Rings: which bins (about 47 Hz each) move which ring, and how much to boost the quieter high bands.
+const RING_BANDS = [{ lo: 1, hi: 5, gain: 1 }, { lo: 5, hi: 20, gain: 1.15 }, { lo: 20, hi: 60, gain: 1.6 }, { lo: 60, hi: 180, gain: 2.6 }];
+const ringLvl = [0, 0, 0, 0];
 function roundRect(x, y, w, h, r) {
   r = Math.min(r, w / 2, h / 2); g.beginPath();
   g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.arcTo(x, y, x + r, y, r); g.closePath();

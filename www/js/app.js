@@ -18,6 +18,8 @@ const fmt = ms => { if (!ms || !isFinite(ms)) return '0:00'; const s = Math.floo
 const key = t => `${t.provider}:${t.id}`;
 const mobile = matchMedia('(max-width:760px)');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+// Galaxy Z Flip front screen (Flex Window): a small, nearly square screen.
+const coverMQ = matchMedia('(max-width:540px) and (max-height:560px)');
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
@@ -169,7 +171,7 @@ const findColl = (kind, id) => collections(kind).find(c => c.id === id);
 const isLib = v => v === 'albums' || v === 'playlists';
 function show(view) {
   if (view !== 'page') { S.pages = []; if (view !== 'now') S.prevView = view; }
-  S.view = view;
+  S.view = view; document.documentElement.dataset.view = view;
   $$('.nav').forEach(b => b.classList.toggle('on', b.dataset.view === view));
   const id = isLib(view) ? 'v-library' : `v-${view}`;
   $$('.view').forEach(v => v.classList.toggle('on', v.id === id));
@@ -188,7 +190,7 @@ function openPage(entry) {
   $('#libTools').hidden = true;
   if (S.view !== 'page' && S.view !== 'now') S.prevView = S.view;
   S.pages.push(entry);
-  S.view = 'page';
+  S.view = 'page'; document.documentElement.dataset.view = 'page';
   $$('.nav').forEach(b => b.classList.remove('on'));
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-page'));
   closeMenu();
@@ -258,7 +260,7 @@ function renderWheel(shown, empty, foot) {
 function measureWheel() {
   const wheel = $('#wheel'); if (!W.slots.length) return;
   const w = wheel.clientWidth || 320, h = wheel.clientHeight || 600;
-  W.size = Math.round(Math.min(176, w * 0.46, h * 0.3)); W.step = W.size * 0.5; W.R = Math.max(240, h * 0.6); W.left = Math.round(w * 0.06);
+  W.size = Math.round(Math.min(176, w * 0.46, h * (coverMQ.matches ? 0.46 : 0.3))); W.step = W.size * 0.5; W.R = Math.max(240, h * 0.6); W.left = Math.round(w * 0.06);
   W.slots.forEach(el => { el.style.width = el.style.height = `${W.size}px`; });
   $('#wcap').style.right = `${W.left + W.size + 16}px`;
 }
@@ -288,17 +290,24 @@ function captionWheel() {
   const n = c.tracks.length;
   cap.innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${isSpotifyList(c) ? dot('spotify') : ''}${n} song${n === 1 ? '' : 's'}`}</small>${W.foot}`;
 }
-function wheelGo(t) {
+function wheelGo(t, free) {
   if (!W.items.length) return;
-  W.target = endless() ? t : Math.max(0, Math.min(W.items.length - 1, t));
+  W.target = endless() ? t : free ? clampPos(t) : Math.max(0, Math.min(W.items.length - 1, t));
   clearTimeout(W.settle);
-  if (!W.raf) W.raf = requestAnimationFrame(wheelTick);
+  if (!W.raf) { W.last = performance.now(); W.raf = requestAnimationFrame(wheelTick); }
 }
-function wheelTick() {
+// Glide toward the target at the same speed whatever the screen's refresh rate (60, 120, 144 Hz…).
+function wheelTick(now) {
   W.raf = 0; if (W.target == null) return;
+  const dt = Math.min(64, Math.max(1, now - (W.last || now))); W.last = now;
   const diff = W.target - W.pos;
-  if (Math.abs(diff) < 0.003) { W.pos = W.target; W.target = null; drawWheel(); W.settle = setTimeout(wheelSettled, 160); return; }
-  W.pos += diff * 0.2; drawWheel();
+  const landed = Math.abs(W.target - Math.round(W.target)) < 1e-6;
+  if (Math.abs(diff) < 0.002) {
+    W.pos = W.target; drawWheel();
+    if (landed) { W.target = null; W.settle = setTimeout(wheelSettled, 160); }
+    return;                                        // still between covers: wait for the scroll to finish
+  }
+  W.pos += diff * (1 - Math.pow(1 - 0.12, dt / 16.7)); drawWheel();
   W.raf = requestAnimationFrame(wheelTick);
 }
 // The cover in the middle becomes the selection once the wheel stops.
@@ -318,11 +327,11 @@ const stopWheel = () => { cancelAnimationFrame(W.raf); W.raf = 0; W.target = nul
   const wheel = $('#wheel');
   wheel.addEventListener('wheel', e => {
     if (!W.items.length) return;
-    e.preventDefault(); stopWheel();
+    e.preventDefault(); clearTimeout(W.wheelT); clearTimeout(W.settle);
     const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-    W.pos = clampPos(W.pos + px / 100);                              // one mouse-wheel notch = one cover
-    drawWheel();
-    W.wheelT = setTimeout(() => wheelGo(Math.round(W.pos)), 110);
+    // Each notch moves the wheel's destination by one cover; the wheel glides there instead of jumping.
+    wheelGo((W.target ?? W.pos) + px / 100, true);
+    W.wheelT = setTimeout(() => wheelGo(Math.round(W.target ?? W.pos)), 140);  // then rest on the nearest cover
   }, { passive: false });
   wheel.addEventListener('pointerdown', e => {
     if (e.button > 0 || !W.items.length) return;
@@ -1020,4 +1029,15 @@ if (window.Capacitor?.isNativePlatform?.()) {
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
+// On the Flip's front screen Crate opens straight to a compact Now Playing; unfolding returns to where you were.
+let beforeCover = null;
+function applyCover() {
+  const on = coverMQ.matches;
+  document.documentElement.classList.toggle('cover', on);
+  if (on && S.view !== 'now') { beforeCover = S.view === 'page' ? 'playlists' : S.view; show('now'); }
+  else if (!on && beforeCover) { const v = beforeCover; beforeCover = null; if (S.view === 'now') show(v); }
+  measureWheel(); drawWheel();
+}
+coverMQ.addEventListener('change', applyCover);
+applyCover();
 if ('serviceWorker' in navigator && isSecureContext && location.protocol.startsWith('http') && location.hostname !== '127.0.0.1' && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});
