@@ -260,6 +260,9 @@ function toTrack(t, album) {
     artists: (t.artists || []).map(a => ({ id: a.id, name: a.name })),
     album: al.name || '', albumId: al.id, art: imgs(al)[0]?.url, thumb: imgs(al).at(-1)?.url || imgs(al)[0]?.url,
     duration: t.duration_ms,
+    // For library cleanup: ISRC to recognise the same recording elsewhere, and album details for tagging your files.
+    isrc: t.external_ids?.isrc, trackNo: t.track_number, year: (al.release_date || '').slice(0, 4) || undefined,
+    albumArtist: (al.artists || []).map(a => a.name).join(', ') || undefined,
   };
 }
 const toAlbum = a => ({
