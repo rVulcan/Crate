@@ -34,4 +34,13 @@ if (top) {
       loopback: process.platform === 'win32',
     });
   } catch (e) { console.warn('Crate window controls unavailable', e); }
+  // Your own music files: chosen in Windows' file dialog; only those paths can be read or written.
+  try {
+    contextBridge.exposeInMainWorld('crateFiles', {
+      pick: () => ipcRenderer.invoke('crate:files:pick'),
+      read: p => ipcRenderer.invoke('crate:files:read', p),
+      write: (p, bytes) => ipcRenderer.invoke('crate:files:write', p, bytes),
+      forget: p => ipcRenderer.send('crate:files:forget', p),
+    });
+  } catch (e) { console.warn('Crate file access unavailable', e); }
 }

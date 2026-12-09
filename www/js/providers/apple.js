@@ -14,6 +14,9 @@ const toTrack = t => ({
   artists: [{ id: String(t.artistId), name: t.artistName }],
   album: t.collectionName, albumId: t.collectionId ? String(t.collectionId) : undefined,
   art: big(t.artworkUrl100), thumb: small(t.artworkUrl100), duration: 30000, src: t.previewUrl,
+  // For library cleanup: the full song's length (the preview is 30 s) and album details for tagging your files.
+  trackMs: t.trackTimeMillis, trackNo: t.trackNumber, year: (t.releaseDate || '').slice(0, 4) || undefined,
+  albumArtist: t.collectionArtistName || t.artistName,
 });
 const toAlbum = c => ({
   provider: 'apple', id: String(c.collectionId), title: c.collectionName, artist: c.artistName,

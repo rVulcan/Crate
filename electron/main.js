@@ -2,7 +2,7 @@
 // can play inside Crate.
 // To look like an ordinary website to Spotify, the app is served from a private local web address
 // (http://127.0.0.1:43117/, which Spotify accepts as a redirect URI) and reports a plain Chrome user agent.
-const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer } = require('electron');
+const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer, dialog } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -72,6 +72,50 @@ ipcMain.on('crate:win', (e, action) => {
   if (action === 'max') w.isMaximized() ? w.unmaximize() : w.maximize();
   if (action === 'close') w.close();
 });
+
+// Your own music files ("This device"). Files are chosen in Windows' file dialog; Crate remembers those paths
+// and will only read or write a path that you chose (library cleanup fixes their tags). Never renames, moves or
+// deletes them: a tag change is written to a temporary copy next to the file, then swapped in, so a failed write
+// can't leave half a file.
+const AUDIO = ['mp3', 'flac', 'm4a', 'mp4', 'aac', 'ogg', 'opus', 'wav'];
+const allowFile = () => path.join(app.getPath('userData'), 'crate-files.json');
+let allowed = null;
+function allowedSet() {
+  if (!allowed) { try { allowed = new Set(JSON.parse(fs.readFileSync(allowFile(), 'utf8'))); } catch { allowed = new Set(); } }
+  return allowed;
+}
+const saveAllowed = () => fs.promises.writeFile(allowFile(), JSON.stringify([...allowedSet()])).catch(() => {});
+function checkAllowed(p) { if (typeof p !== 'string' || !allowedSet().has(p)) throw new Error('Crate may only open files you chose'); }
+ipcMain.handle('crate:files:pick', async e => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const r = await dialog.showOpenDialog(w, { title: 'Add music files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Music', extensions: AUDIO }] });
+  if (r.canceled) return [];
+  const out = [];
+  for (const p of r.filePaths) {
+    let size = 0, writable = true;
+    try { size = (await fs.promises.stat(p)).size; } catch {}
+    try { await fs.promises.access(p, fs.constants.W_OK); } catch { writable = false; }
+    allowedSet().add(p);
+    out.push({ handle: { path: p }, name: path.basename(p), size, writable });
+  }
+  saveAllowed();
+  return out;
+});
+ipcMain.handle('crate:files:read', async (e, p) => { checkAllowed(p); return fs.promises.readFile(p); });
+ipcMain.handle('crate:files:write', async (e, p, bytes) => {
+  checkAllowed(p);
+  if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('nothing to write');
+  const tmp = path.join(path.dirname(p), `.${path.basename(p)}.crate-tmp`);
+  try {
+    await fs.promises.writeFile(tmp, bytes);
+    await fs.promises.rename(tmp, p);
+  } catch (err) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw err;
+  }
+  return true;
+});
+ipcMain.on('crate:files:forget', (e, p) => { if (allowedSet().delete(p)) saveAllowed(); });
 
 // Visualizer: lets Crate listen to what the PC is playing (system audio loopback). The audio is only
 // measured for the animation; the screen picture that comes with the request is dropped straight away.

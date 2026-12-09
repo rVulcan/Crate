@@ -14,6 +14,7 @@ import { readTags, writeTags, restoreTags, planTagFix } from './tags.js';
 
 const SNAP = ['provider', 'id', 'uri', 'title', 'artist', 'artists', 'album', 'albumId', 'art', 'thumb', 'duration', 'trackMs', 'isrc', 'trackNo', 'year', 'albumArtist', 'src'];
 const snapshot = t => Object.fromEntries(SNAP.filter(k => t[k] !== undefined).map(k => [k, t[k]]));
+const META_RANK = { spotify: 4, apple: 3, local: 2, youtube: 1 };
 const empty = () => ({ links: [], split: [], tagEdits: [], skipped: {}, noTouch: [], runs: [], seq: 0 });
 
 export function createCleanup({ load = () => null, save = () => {}, now = () => Date.now() } = {}) {
@@ -55,7 +56,10 @@ export function createCleanup({ load = () => null, save = () => {}, now = () => 
         const g = ix.groupOf.get(trackKey(t));
         if (!g) { out.push(t); continue; }
         if (seen.has(g)) continue;
-        seen.add(g); out.push({ ...t, group: g });
+        // Show the cleanest name and cover: Spotify, then Apple, then your file, then YouTube.
+        const best = [...ix.members.get(g).values()].sort((a, b) => (META_RANK[b.provider] || 0) - (META_RANK[a.provider] || 0))[0];
+        const show = best && trackKey(best) !== trackKey(t) ? best : t;
+        seen.add(g); out.push({ ...show, group: g });
       }
       return out;
     },
@@ -76,6 +80,21 @@ export function createCleanup({ load = () => null, save = () => {}, now = () => 
     foldCounts(counts) {
       const out = {};
       for (const [k, n] of Object.entries(counts || {})) { const c = api.canonical(k); out[c] = (out[c] || 0) + n; }
+      return out;
+    },
+
+    // Listening history per-song totals ({ key: { n, first, last, al } }, see history.js) seen through merges:
+    // every source of a merged song shows the song's combined plays, and keeps its own album key, so album
+    // progress counts a play of any source once and no album gains songs it doesn't have.
+    foldSongs(songs) {
+      const ix = build(); if (!ix.groupOf.size) return songs;
+      const out = { ...songs };
+      for (const m of ix.members.values()) {
+        let n = 0, first = Infinity, last = 0;
+        for (const k of m.keys()) { const s = songs[k]; if (s) { n += s.n || 0; first = Math.min(first, s.first ?? Infinity); last = Math.max(last, s.last || 0); } }
+        if (!n) continue;
+        for (const k of m.keys()) { const own = songs[k] || {}; out[k] = { ...own, n, first, last }; if (!own.al) delete out[k].al; }
+      }
       return out;
     },
 

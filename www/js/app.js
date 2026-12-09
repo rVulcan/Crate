@@ -7,6 +7,8 @@ import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
 import { createHistory, createTracker, albumIndex, albumProgress, listenedAlbums } from './history.js';
 import { albumEntry, libraryAlbums, isLegacy, visibleTracks as visibleIn, hideTrack } from './albums.js';
+import { createCleanup } from './cleanup/engine.js';
+import { files, backups } from './cleanup/files.js';
 
 /* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
@@ -45,13 +47,19 @@ const S = {
 // Crate's own listening history (this device only; see history.js).
 const hist = createHistory(store);
 let version = 0;   // bumps whenever library data changes (cache key for derived albums)
+// Library cleanup (merged duplicates, fixed tags on your files). See js/cleanup/.
+const cleanup = createCleanup({ load: () => store.get('crate.cleanup', null), save: s => store.set('crate.cleanup', s) });
+const canon = t => cleanup.canonical(key(t));   // one id for every source of a merged song
+let cleanT = 0, cleaning = false, cleanedSig = '';   // cleanup runner state (see "library cleanup" below)
 let likedKeys = new Set(S.liked.map(key));
-const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); store.set('crate.liked', S.liked); version++; };
-const savePl = () => { store.set('crate.playlists', S.playlists); version++; };
-const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; };
+let likedCanon = new Set(S.liked.map(canon));
+const relike = () => { likedCanon = new Set(S.liked.map(canon)); };
+const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); relike(); store.set('crate.liked', S.liked); version++; scheduleCleanup(); };
+const savePl = () => { store.set('crate.playlists', S.playlists); version++; scheduleCleanup(); };
+const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; scheduleCleanup(); };
 const saveHidden = () => { store.set('crate.hidden', S.hidden); version++; };
 const saveQ = () => store.set('crate.queue', S.queue.filter(t => t.provider !== 'local'));
-const isLiked = t => likedKeys.has(key(t));
+const isLiked = t => likedCanon.has(canon(t));
 
 function toast(msg, undo) {
   const t = $('#toast');
@@ -95,8 +103,8 @@ const artistLinks = t => {
 /* ================= track lists (drawn in chunks so big playlists stay fast) ================= */
 const lists = new Map();   // ctx -> tracks currently shown with that ctx
 function rowHtml(t, i) {
-  const cur = S.cur && key(S.cur) === key(t);
-  return `<div class="row${cur ? ' cur' : ''}" data-i="${i}" data-k="${esc(key(t))}" style="--i:${i}">
+  const cur = S.cur && canon(S.cur) === canon(t);
+  return `<div class="row${cur ? ' cur' : ''}" data-i="${i}" data-k="${esc(canon(t))}" style="--i:${i}">
     <span class="no">${i + 1}</span>
     <button class="th" data-act="play" aria-label="Play ${esc(t.title)}">${img(t.thumb || t.art) || I.note}${dot(t.provider)}</button>
     <div class="rt"><button class="ttl" data-act="play">${esc(t.title)}</button>
@@ -126,12 +134,12 @@ function mountList(el, tracks, ctx, emptyHtml = '') {
 }
 function markCurrent() {
   $$('.row.cur').forEach(r => r.classList.remove('cur'));
-  if (S.cur) $$(`.row[data-k="${CSS.escape(key(S.cur))}"]`).forEach(r => r.classList.add('cur'));
+  if (S.cur) $$(`.row[data-k="${CSS.escape(canon(S.cur))}"]`).forEach(r => r.classList.add('cur'));
 }
 function markLiked(t) {
   const on = isLiked(t);
-  $$(`.row[data-k="${CSS.escape(key(t))}"] [data-act=like]`).forEach(b => b.classList.toggle('liked', on));
-  if (S.cur && key(S.cur) === key(t)) $('#nowLike').classList.toggle('liked', on);
+  $$(`.row[data-k="${CSS.escape(canon(t))}"] [data-act=like]`).forEach(b => b.classList.toggle('liked', on));
+  if (S.cur && canon(S.cur) === canon(t)) $('#nowLike').classList.toggle('liked', on);
 }
 
 /* ================= library data ================= */
@@ -139,8 +147,9 @@ const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp
 const visibleTracks = p => visibleIn(p.tracks, S.hidden.tracks, p.id);
 function allPlaylists() {
   const hid = new Set(S.hidden.playlists);
-  return [{ id: 'liked', type: 'playlist', name: 'Liked songs', by: 'You', tracks: S.liked, builtin: true },
-    ...S.playlists.filter(p => !hid.has(p.id)).map(p => ({ ...p, type: 'playlist', tracks: visibleTracks(p) }))];
+  // A merged song (same recording from several sources) shows once, where it first appears.
+  return [{ id: 'liked', type: 'playlist', name: 'Liked songs', by: 'You', tracks: cleanup.dedupe(S.liked), builtin: true },
+    ...S.playlists.filter(p => !hid.has(p.id)).map(p => ({ ...p, type: 'playlist', tracks: cleanup.dedupe(visibleTracks(p)) }))];
 }
 const albumKey = t => t.albumId ? `${t.provider}:${t.albumId}` : `n:${(t.album || '').toLowerCase()}|${(t.artist || '').split(',')[0].trim().toLowerCase()}`;
 // Albums are only whole albums added from Search or an album page, and only while complete (albums.js).
@@ -153,7 +162,7 @@ function allAlbums() {
     list: libraryAlbums(S.saved, S.hidden.albums).map(a => {
       const k = `${a.provider}:${a.id}`;
       // tracks = what's shown (minus removed songs); allTracks = the whole album, for progress.
-      return { ...a, type: 'album', id: k, albumId: a.id, name: a.title, by: a.artist, allTracks: a.tracks || [], tracks: visibleIn(a.tracks || [], S.hidden.tracks, k), saved: true };
+      return { ...a, type: 'album', id: k, albumId: a.id, name: a.title, by: a.artist, allTracks: a.tracks || [], tracks: cleanup.dedupe(visibleIn(a.tracks || [], S.hidden.tracks, k)), saved: true };
     }).sort((a, b) => a.name.localeCompare(b.name)),
   };
   return albumCache.list;
@@ -161,12 +170,15 @@ function allAlbums() {
 // Progress through an album, from the listening history.
 // The album -> played songs index is rebuilt only when a new counted play is recorded.
 let histV = 0, idxCache = { v: -1, idx: null };
-const songIdx = () => idxCache.v === histV ? idxCache.idx : (idxCache = { v: histV, idx: albumIndex(hist.songs) }).idx;
-const progressOf = c => albumProgress({ id: c.id, tracks: c.allTracks, count: c.count }, hist.songs, songIdx());
+// Song totals seen through cleanup's merges: a play of any source of a merged song counts once for it.
+let songsCache = { v: '', songs: null };
+const histSongs = () => { const v = `${histV}|${version}`; return songsCache.v === v ? songsCache.songs : (songsCache = { v, songs: cleanup.foldSongs(hist.songs) }).songs; };
+const songIdx = () => idxCache.v === `${histV}|${version}` ? idxCache.idx : (idxCache = { v: `${histV}|${version}`, idx: albumIndex(histSongs()) }).idx;
+const progressOf = c => albumProgress({ id: c.id, tracks: c.allTracks, count: c.count }, histSongs(), songIdx());
 const progressText = p => p && p.played ? `${p.played} of ${p.total} played` : '';
 function shownAlbums() {
   const all = allAlbums();
-  return S.albumsMode === 'listened' ? listenedAlbums(all.map(c => ({ ...c, tracks: c.allTracks, real: c })), hist.songs, songIdx()).map(x => x.real) : all;
+  return S.albumsMode === 'listened' ? listenedAlbums(all.map(c => ({ ...c, tracks: c.allTracks, real: c })), histSongs(), songIdx()).map(x => x.real) : all;
 }
 const collections = kind => kind === 'albums' ? shownAlbums() : allPlaylists();
 const findColl = (kind, id) => collections(kind).find(c => c.id === id);
@@ -631,13 +643,19 @@ document.addEventListener('click', e => {
 function toggleLike(t) {
   const k = key(t);
   if (isLiked(t)) {
-    const i = S.liked.findIndex(x => key(x) === k), item = S.liked[i];
-    S.liked.splice(i, 1);
-    if (t.provider === 'spotify' && !S.hidden.likes.includes(k)) { S.hidden.likes.push(k); saveHidden(); }
+    // Unliking a merged song unlikes every source of it.
+    const c = canon(t), removed = [];
+    S.liked.forEach((x, i) => { if (canon(x) === c) removed.push([i, x]); });
+    for (let j = removed.length - 1; j >= 0; j--) S.liked.splice(removed[j][0], 1);
+    const hid = removed.filter(([, x]) => x.provider === 'spotify' && !S.hidden.likes.includes(key(x))).map(([, x]) => key(x));
+    if (hid.length) { S.hidden.likes.push(...hid); saveHidden(); }
     saveLiked(); markLiked(t); refreshLibrary();
-    toast('Removed from Liked songs', () => { S.liked.splice(i, 0, item); S.hidden.likes = S.hidden.likes.filter(x => x !== k); saveHidden(); saveLiked(); markLiked(t); refreshLibrary(); });
+    toast('Removed from Liked songs', () => {
+      for (const [i, x] of removed) S.liked.splice(i, 0, x);
+      S.hidden.likes = S.hidden.likes.filter(x => !hid.includes(x)); saveHidden(); saveLiked(); markLiked(t); refreshLibrary();
+    });
   } else {
-    S.liked.unshift({ ...t });
+    const { group, ...plain } = t; S.liked.unshift(plain);
     S.hidden.likes = S.hidden.likes.filter(x => x !== k); saveHidden();
     saveLiked(); markLiked(t); refreshLibrary();
   }
@@ -673,15 +691,20 @@ function removeFromQueue(i) {
   toast('Removed from the queue', () => { S.queue.splice(i, 0, t); if (i <= S.index) S.index++; saveQ(); renderQueue(); });
 }
 function removeFromPlaylist(p, t) {
-  const k = key(t);
+  // A merged song is one row: removing it removes every source of it from this playlist.
+  const c = canon(t);
   if (isSpotifyList(p)) {
     // Spotify playlists are rebuilt on every sync, so remember the removal instead of editing the copy.
-    const undo = hideTrack(S.hidden.tracks, p.id, t); saveHidden(); refreshLibrary();
-    toast(`Removed from ${p.name} in Crate (still in Spotify)`, () => { undo(); saveHidden(); refreshLibrary(); });
+    const undos = [t, ...p.tracks.filter(x => canon(x) === c && key(x) !== key(t))].map(x => hideTrack(S.hidden.tracks, p.id, x));
+    saveHidden(); refreshLibrary();
+    toast(`Removed from ${p.name} in Crate (still in Spotify)`, () => { undos.forEach(u => u()); saveHidden(); refreshLibrary(); });
   } else {
-    const i = p.tracks.findIndex(x => key(x) === k); if (i < 0) return;
-    const [item] = p.tracks.splice(i, 1); savePl(); refreshLibrary();
-    toast(`Removed from ${p.name}`, () => { p.tracks.splice(i, 0, item); savePl(); refreshLibrary(); });
+    const removed = [];
+    p.tracks.forEach((x, i) => { if (canon(x) === c) removed.push([i, x]); });
+    if (!removed.length) return;
+    for (let j = removed.length - 1; j >= 0; j--) p.tracks.splice(removed[j][0], 1);
+    savePl(); refreshLibrary();
+    toast(`Removed from ${p.name}`, () => { for (const [i, x] of removed) p.tracks.splice(i, 0, x); savePl(); refreshLibrary(); });
   }
 }
 
@@ -766,7 +789,7 @@ function openPlDialog(t) {
 $('#plChoices').onclick = e => {
   const b = e.target.closest('[data-i]'); if (!b || !dlgTrack) return;
   const p = S.playlists[+b.dataset.i];
-  if (!p.tracks.some(x => key(x) === key(dlgTrack))) p.tracks.push({ ...dlgTrack });
+  if (!p.tracks.some(x => canon(x) === canon(dlgTrack))) { const { group, ...t } = dlgTrack; p.tracks.push(t); }
   savePl(); $('#plDlg').close(); toast(`Added to ${p.name}`); refreshLibrary();
 };
 $('#plNew').onsubmit = e => {
@@ -902,20 +925,31 @@ function playList(list, i, shuffle) {
   S.shuffle = !!shuffle; $('#shuffle').classList.toggle('on', S.shuffle);
   playIndex(shuffle ? Math.floor(Math.random() * list.length) : i);
 }
+// Can this source play on this device right now?
+const canPlayHere = m => (m.provider === 'local' ? local.has(m.id) : !!P[m.provider]?.ready?.());
 async function playIndex(i) {
   if (i < 0 || i >= S.queue.length) return;
   const t = S.queue[i];
   endPlay();                       // the song that was playing (if any) goes into history first
-  if (curProvider && curProvider !== P[t.provider]) curProvider.stop();
-  S.index = i; S.cur = t; curProvider = P[t.provider];
-  saveQ(); renderNow(); markCurrent();
+  // A merged song plays its best full-length source available here (your file > Spotify > YouTube > Apple preview).
+  // History records the song as shown (t); merged sources are counted together (cleanup.foldSongs).
+  const order = cleanup.playOrder(t, canPlayHere);
+  S.index = i; S.cur = t;
+  saveQ(); markCurrent();
   if (S.view === 'queue') renderQueue();
   tracker.start(t);
-  try {
-    curProvider.setVolume?.(S.volume); await curProvider.play(t); curProvider.setVolume?.(S.volume);
-    if (t.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
+  let lastErr = null;
+  for (const src of order) {
+    if (curProvider && curProvider !== P[src.provider]) curProvider.stop();
+    S.src = src; curProvider = P[src.provider];
+    renderNow();
+    try {
+      curProvider.setVolume?.(S.volume); await curProvider.play(src); curProvider.setVolume?.(S.volume);
+      if (src.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
+      return;
+    } catch (err) { lastErr = err; if (S.cur !== t) return; }
   }
-  catch (err) { toast(err.message || 'Could not play that track'); setPlayIcon(true); }
+  toast(lastErr?.message || 'Could not play that track'); setPlayIcon(true);
 }
 function next(auto) {
   if (!S.queue.length) return;
@@ -975,13 +1009,13 @@ setInterval(() => {
 
 function renderNow() {
   const t = S.cur; if (!t) return;
-  const isYt = t.provider === 'youtube';
+  const src = S.src || t, isYt = src.provider === 'youtube';   // src: the source actually playing
   $('#ytHost').classList.toggle('on', isYt);
   $('#art').style.backgroundImage = t.art && !isYt ? `url("${t.art}")` : '';
   $('#art').classList.toggle('blank', !t.art || isYt);
   $('#nowTitle').innerHTML = t.album ? `<button data-now="album">${esc(t.title)}</button>` : esc(t.title);
   $('#nowArtist').innerHTML = `<button data-now="artist">${esc(t.artist)}</button>${t.album ? ` · <button data-now="album">${esc(t.album)}</button>` : ''}`;
-  $('#nowSvc').innerHTML = `${dot(t.provider)}${esc(P[t.provider].name)}${t.provider === 'spotify' && spotify.connect ? ' · playing through the Spotify app' : ''}`;
+  $('#nowSvc').innerHTML = `${dot(src.provider)}${esc(P[src.provider].name)}${src.provider === 'spotify' && spotify.connect ? ' · playing through the Spotify app' : ''}${t.group ? ' · merged song' : ''}`;
   $('#nowLike').classList.toggle('liked', isLiked(t));
   $('#nowLike').hidden = t.provider === 'local';
   $('#miniTitle').textContent = t.title;
@@ -1059,6 +1093,94 @@ function syncSpotify({ quiet = false } = {}) {
   return syncing;
 }
 
+/* ================= library cleanup =================
+   Runs by itself after every library change (Spotify sync, likes, playlists, saved albums, added files) and on
+   start: merges duplicate songs and fixes tags on your own files. Never writes to Spotify or any other service.
+   Every change is logged; one Undo for the last run, and Settings → Library lists everything to restore. */
+
+function scheduleCleanup(ms = 2500) { clearTimeout(cleanT); cleanT = setTimeout(runCleanup, ms); }
+const findLocal = fileId => local.find(fileId.replace(/^local:/, ''));
+const fileIO = {
+  canWrite: t => !!(t.handle && t.writable !== false && files.canPick()),
+  whyNot: t => (files.canPick() && !t.handle ? 'added by dragging it in, so Crate can only read it. Add it with Add music files to let Crate fix its tags'
+    : t.handle && t.writable === false ? 'this file is read-only' : files.whyNot()),
+  read: t => local.bytes(t),
+  write: (t, bytes) => files.write(t.handle, bytes),
+  async fetchArt(url) {
+    if (!url) return null;
+    const r = await fetch(url); if (!r.ok) return null;
+    return { mime: (r.headers.get('content-type') || 'image/jpeg').split(';')[0], data: new Uint8Array(await r.arrayBuffer()) };
+  },
+  backups,
+};
+const libraryTracks = () => [...S.liked, ...S.playlists.flatMap(p => p.tracks || []), ...S.saved.flatMap(a => a.tracks || []), ...local.all()];
+const cleanSig = () => `${version}|${local.all().filter(t => t.scanned).length}`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+function afterCleanupChange() { version++; relike(); refreshLibrary(); markCurrent(); if (S.view === 'services') renderServices(); if (S.lastQ === 'your files') showLocal(true); }
+async function runCleanup() {
+  if (cleaning) return scheduleCleanup();
+  if (cleanSig() === cleanedSig) return;
+  cleaning = true;
+  try {
+    const run = cleanup.newRun();
+    const merged = cleanup.mergeDuplicates(libraryTracks(), run.id);
+    if (merged.length) afterCleanupChange();
+    let tagged = [];
+    try { tagged = await cleanup.fixTags(local.all().filter(t => t.scanned), fileIO, run.id); } catch (e) { console.warn('Cleanup: tags', e); }
+    for (const e of tagged) await local.refresh(e.fileId.replace(/^local:/, ''));
+    cleanup.finishRun(run, merged, tagged);
+    if (tagged.length) afterCleanupChange();
+    cleanedSig = cleanSig();
+    if (merged.length || tagged.length) {
+      const songs = merged.reduce((n, l) => n + l.keys.length, 0);
+      const parts = [];
+      if (merged.length) parts.push(`merged ${plural(songs, 'copy', 'copies')} of ${plural(new Set(merged.map(l => l.group)).size, 'song')}`);
+      if (tagged.length) parts.push(`fixed tags in ${plural(tagged.length, 'file')}`);
+      toast(`Library cleanup: ${parts.join(', ')}`, () => undoCleanup(run.id));
+    }
+  } catch (e) { console.warn('Cleanup failed', e); }
+  finally { cleaning = false; }
+}
+async function undoCleanup(runId) {
+  const touched = cleanup.state.tagEdits.filter(e => e.run === runId && !e.restored).map(e => e.fileId);
+  const problems = await cleanup.undoRun(runId, fileIO, findLocal);
+  for (const f of touched) await local.refresh(f.replace(/^local:/, '')).catch(() => {});
+  afterCleanupChange(); cleanedSig = cleanSig();
+  toast(problems.length ? `Cleanup undone, except: ${problems[0]}` : 'Cleanup undone');
+}
+const srcName = m => (m.provider === 'local' ? 'This device' : P[m.provider]?.name || m.provider);
+function cleanupHtml() {
+  const log = cleanup.log(), skipped = cleanup.skippedFiles();
+  const merges = log.filter(x => x.kind === 'merge').length, tags = log.length - merges;
+  const when = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const item = x => x.kind === 'merge'
+    ? `<li><span><b>${esc(x.members[0].title)}</b> · ${esc(x.members[0].artist || '')}<small>Merged ${esc(x.members.map(srcName).join(' + '))} · ${x.reason === 'isrc' ? 'same ISRC' : 'same title, artist and length'} · ${when(x.at)}</small></span><button class="btn alt" data-clsplit="${esc(x.id)}">Split</button></li>`
+    : `<li><span><b>${esc(x.name)}</b><small>Tags fixed: ${esc(x.fields.map(f => ({ albumArtist: 'album artist', trackNo: 'track number', cover: 'cover art' }[f] || f)).join(', '))} · ${when(x.at)}</small></span><button class="btn alt" data-clrestore="${esc(x.id)}">Restore tags</button></li>`;
+  return `<h4>Library cleanup</h4>
+    <p>Crate tidies your library by itself: the same song from several places shows once and plays from the best full-length source here, and your own files get missing tags filled in (a backup of their tags is saved first). It never changes Spotify or any other service.</p>
+    <p>${log.length ? `${plural(merges, 'merged song')}, ${plural(tags, 'file')} with fixed tags.` : 'Nothing changed so far.'}</p>
+    ${log.length ? `<div class="row2">${cleanup.lastRun() ? '<button class="btn alt" id="clUndo">Undo last cleanup</button>' : ''}<button class="btn alt" id="clAll">Restore all cleanup changes</button></div>
+    <details class="cl"><summary>See what cleanup changed</summary><ul class="cllog">${log.slice(0, 200).map(item).join('')}</ul>${log.length > 200 ? `<p class="muted">and ${log.length - 200} more</p>` : ''}</details>` : ''}
+    ${skipped.length ? `<details class="cl"><summary>${plural(skipped.length, 'file')} cleanup couldn't change</summary><ul class="cllog">${skipped.slice(0, 200).map(s => `<li><span><b>${esc(s.name)}</b><small>${esc(s.reason)}</small></span></li>`).join('')}</ul></details>` : ''}`;
+}
+function bindCleanup() {
+  $('#clUndo')?.addEventListener('click', () => { const r = cleanup.lastRun(); if (r) undoCleanup(r.id); });
+  $('#clAll')?.addEventListener('click', async () => {
+    const fs = cleanup.state.tagEdits.filter(e => !e.restored).map(e => e.fileId);
+    const problems = await cleanup.restoreAll(fileIO, findLocal);
+    for (const f of fs) await local.refresh(f.replace(/^local:/, '')).catch(() => {});
+    afterCleanupChange(); cleanedSig = cleanSig();
+    toast(problems.length ? `Restored, except: ${problems[0]}` : 'All cleanup changes restored. Crate won\'t merge those songs or change those files again.');
+  });
+  $$('#services [data-clsplit]').forEach(b => b.onclick = () => { cleanup.splitGroup(b.dataset.clsplit); afterCleanupChange(); cleanedSig = cleanSig(); toast('Split apart. Crate won\'t merge these again.'); });
+  $$('#services [data-clrestore]').forEach(b => b.onclick = async () => {
+    const e = cleanup.state.tagEdits.find(x => x.id === b.dataset.clrestore);
+    try { await cleanup.restoreTagEdit(b.dataset.clrestore, fileIO, findLocal); if (e) await local.refresh(e.fileId.replace(/^local:/, '')); toast('Original tags written back'); }
+    catch (err) { toast(err.message); }
+    afterCleanupChange();
+  });
+}
+
 /* ================= settings ================= */
 function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
@@ -1091,7 +1213,9 @@ function renderServices() {
     <button class="btn" id="addFiles">Add music files</button></div>
   <div class="set"><h3>Listening history</h3><p>Crate keeps its own history of what you play here, from every service. It started ${esc(new Date(hist.since).toLocaleDateString())} and stays on this device (no Spotify import, no syncing). ${hist.plays()} play${hist.plays() === 1 ? '' : 's'} recorded; a song counts once 30 seconds or half of it has played.</p></div>
   <div class="set"><h3>Library</h3><p>${removedCount ? `${removedCount} item${removedCount === 1 ? '' : 's'} removed from Crate's library (playlists, albums, songs). Removing never changes Spotify.` : 'Nothing removed. Use the ⋯ menu on a playlist, album or song to remove it from Crate.'}</p>
-    ${removedCount ? `<div class="row2">${h.playlists.length ? `<button class="btn alt" data-restore="playlists">Restore ${h.playlists.length} playlist${h.playlists.length === 1 ? '' : 's'}</button>` : ''}${h.albums.length ? `<button class="btn alt" data-restore="albums">Restore ${h.albums.length} album${h.albums.length === 1 ? '' : 's'}</button>` : ''}<button class="btn alt" id="restoreAll">Restore everything</button></div>` : ''}</div>`;
+    ${removedCount ? `<div class="row2">${h.playlists.length ? `<button class="btn alt" data-restore="playlists">Restore ${h.playlists.length} playlist${h.playlists.length === 1 ? '' : 's'}</button>` : ''}${h.albums.length ? `<button class="btn alt" data-restore="albums">Restore ${h.albums.length} album${h.albums.length === 1 ? '' : 's'}</button>` : ''}<button class="btn alt" id="restoreAll">Restore everything</button></div>` : ''}
+    ${cleanupHtml()}</div>`;
+  bindCleanup();
   $$('#services [data-bg]').forEach(b => b.onclick = () => {
     if (b.dataset.bg === 'photo' && !$('#bgPhoto').style.backgroundImage) return $('#photoIn').click();
     background.setMode(b.dataset.bg); if (b.dataset.bg === 'visual') viz.listen(); renderServices();
@@ -1110,7 +1234,12 @@ function renderServices() {
   $('#spAuto')?.addEventListener('change', e => { store.set('crate.spotify.auto', e.target.checked); toast(e.target.checked ? 'Spotify will sync automatically' : 'Spotify syncs only when you tap Sync now'); });
   $('#ytSave').onclick = () => { youtube.setKey($('#ytKey').value); toast(youtube.ready() ? 'YouTube key saved' : 'YouTube key removed'); renderServices(); };
   $('#apTog').onclick = () => { localStorage.setItem('crate.apple.off', apple.ready() ? '1' : '0'); renderServices(); };
-  $('#addFiles').onclick = () => $('#files').click();
+  // Windows and Android apps: their own file picker, so Crate can remember the files and fix their tags.
+  $('#addFiles').onclick = () => {
+    if (!files.canPick()) return $('#files').click();
+    local.pick().then(n => { toast(n ? `Added ${plural(n, 'file')}` : 'No new files added'); if (n) showLocal(); renderServices(); })
+      .catch(e => toast(e?.message || 'Couldn\'t open the file picker'));
+  };
   $('#restoreAll')?.addEventListener('click', () => restoreHidden('all'));
   $$('#services [data-restore]').forEach(b => b.onclick = () => restoreHidden(b.dataset.restore));
 }
@@ -1119,7 +1248,15 @@ $('#photoIn').onchange = async e => {
   try { await background.setPhoto(f); toast('Background photo set'); } catch (err) { toast(err.message); }
   if (S.view === 'services') renderServices();
 };
-function showLocal() { S.results = { tracks: local.all(), albums: [], artists: [] }; S.lastQ = 'your files'; S.filter = 'all'; S.kind = 'all'; S.albumMore = {}; show('search'); renderChips(); renderResults(); }
+// quiet: refresh the list in place (after tags were read or fixed) without switching views
+function showLocal(quiet) {
+  if (quiet && (S.view !== 'search' || S.lastQ !== 'your files')) return;
+  S.results = { tracks: cleanup.dedupe(local.all()), albums: [], artists: [] }; S.lastQ = 'your files';
+  if (quiet) return renderResults();
+  S.filter = 'all'; S.kind = 'all'; S.albumMore = {}; show('search'); renderChips(); renderResults();
+}
+// Tags and lengths of added files are read in the background; then cleanup looks at them.
+local.setOnChange(() => { showLocal(true); scheduleCleanup(); });
 $('#files').onchange = e => { const n = local.add(e.target.files); e.target.value = ''; toast(`${n} local files ready`); showLocal(); };
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { local.add(e.dataTransfer.files); toast(`${local.count()} local files ready`); showLocal(); } });
@@ -1168,6 +1305,8 @@ async function backfillAlbumCounts() {
 }
 setTimeout(backfillAlbumCounts, 8000);
 renderResults(); setPlayIcon(true);
+// Library cleanup on start: read tags of remembered files, then tidy up.
+local.scanSaved(); scheduleCleanup(4000);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
 // On the Flip's front screen Crate opens straight to a compact Now Playing; unfolding returns to where you were.
