@@ -127,10 +127,16 @@ const isOurs = st => !!playingUri && (st.uri === playingUri || st.linked === pla
   (!!current && !!st.name && st.name === current.title));
 function checkEnd(was, st) {
   if (!playingUri || mode === null) return;
-  const nearEnd = (was.duration || 0) > 0 && was.position > was.duration - 5000;
+  // The in-app player and the Android remote only report on changes (play, pause, seek), not every second, so
+  // the last report is usually from the start of the song. Count the time played since then, or a finished
+  // song never looks "near its end" and Crate never moves on to the next one.
+  const dur = was.duration || 0;
+  const wasPos = was.paused ? was.position : was.position + (Date.now() - (was.at || Date.now()));
+  const nearEnd = dur > 0 && wasPos > dur - 5000;
   if (isOurs(st)) {
     sawOurs = true;
-    if (st.paused && !st.position && !was.paused && nearEnd) finish();
+    const stoppedAtEnd = st.paused && (!st.position || st.position >= (st.duration || dur) - 1500);
+    if (stoppedAtEnd && !was.paused && nearEnd) finish();
     return;
   }
   if (!sawOurs) return;           // still starting up
