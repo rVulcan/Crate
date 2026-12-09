@@ -97,17 +97,19 @@ main{position:relative;overflow:hidden}
 .vtog button{width:30px;height:28px;border-radius:999px;display:grid;place-items:center;color:var(--mute)}
 .vtog button svg{width:16px;height:16px}
 .vtog button.on{background:var(--ink);color:var(--bg)}
-.wheelbox{position:relative;flex:1;min-height:0;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent);mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent)}
+/* the box reaches --wx past the column so the middle cover's shadow fades out instead of being cut off;
+   the wheel itself keeps the column's width, and the extra strip lets clicks through to the songs */
+.wheelbox{--wx:44px;position:relative;flex:1;min-height:0;margin-right:calc(-1 * var(--wx));pointer-events:none;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent);mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent)}
 .wheelbox[hidden]{display:none}
 /* endless cover wheel: covers ride a semicircle, the one in the middle is selected */
-.wheel{position:absolute;inset:0;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;outline:none}
+.wheel{position:absolute;inset:0 var(--wx) 0 0;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;outline:none}
 .wheel.drag{cursor:grabbing}
 .wi{position:absolute;left:0;top:0;border-radius:10px;overflow:hidden;background:var(--soft);transform-origin:50% 50%;will-change:transform,opacity;
   box-shadow:0 18px 40px -18px rgba(0,0,0,.75);transition:box-shadow .3s}
 .wi img{pointer-events:none;-webkit-user-drag:none}
 .wi.center{box-shadow:0 30px 60px -18px rgba(0,0,0,.9)}
 .wheel:focus-visible .wi.center{outline:2px solid var(--ink);outline-offset:3px}
-.wcap{position:absolute;top:50%;left:6px;transform:translateY(-50%);text-align:right;pointer-events:none;transition:opacity .2s}
+.wcap{position:absolute;top:50%;left:6px;margin-right:var(--wx);transform:translateY(-50%);text-align:right;pointer-events:none;transition:opacity .2s}
 .wcap small{justify-content:flex-end}
 .wcap.swap{opacity:0}
 .wcap b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:16px;font-weight:700;line-height:1.2;letter-spacing:-.01em;text-shadow:0 1px 12px rgba(0,0,0,.4)}
@@ -358,3 +360,30 @@ dialog>.ghost{width:100%}
   .glow{animation:none} .enter *{animation:none!important} .libmain{transition:none} #toast{transition:none} .menu{animation:none}
 }
 #toast .undo{color:inherit;font-weight:700;text-decoration:underline;margin-left:8px}
+
+/* ---- albums: All / Listened switch, progress, search rows ---- */
+.amode{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;margin:0 2px 10px;border-radius:999px;background:var(--softer)}
+.amode[hidden]{display:none}
+.amode button{height:30px;text-align:center;border-radius:999px;font-size:13px;font-weight:500;color:var(--mute);transition:background .18s,color .18s}
+.amode button.on{background:var(--soft);color:var(--ink)}
+.prog{display:inline-flex;align-items:center;gap:8px;margin-left:8px;vertical-align:middle}
+.prog i{display:inline-block;width:72px;height:4px;border-radius:2px;background:var(--soft);overflow:hidden;position:relative}
+.prog i::after{content:"";position:absolute;inset:0;width:var(--p);background:var(--ink);border-radius:2px;transform-origin:left;animation:grow .6s cubic-bezier(.2,.8,.2,1) both}
+@keyframes grow{from{transform:scaleX(0)}}
+.chips .kinds{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-bottom:4px}
+.arows{display:flex;flex-direction:column;gap:2px;max-width:900px;margin:0 auto}
+.arow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;border-radius:10px;transition:background .18s;animation:rise .3s cubic-bezier(.2,.8,.2,1) both}
+.arow:hover{background:var(--softer)}
+.arow-main{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;align-items:center;padding:6px;text-align:left}
+.arow .cv{width:56px;height:56px;border-radius:7px;overflow:hidden;background:var(--soft);display:grid;place-items:center}
+.arow .cv img{width:100%;height:100%;object-fit:cover}
+.arow b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow small{display:flex;align-items:center;gap:5px;color:var(--mute);font-size:12.5px;white-space:nowrap;overflow:hidden}
+.addalb{width:36px;height:36px;margin-right:8px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--mute);color:var(--ink);transition:background .18s,border-color .18s,transform .12s}
+.addalb:active{transform:scale(.92)}
+.addalb svg{width:18px;height:18px}
+.addalb .tick{display:none}
+.addalb.in{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.addalb.in .plus{display:none}.addalb.in .tick{display:inline}
+.addalb:disabled{opacity:.5}
+.morebtn{display:flex;margin:16px auto 0}

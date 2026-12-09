@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Crate tests</title></head>
+<body><pre id="out">Running…</pre>
+<script type="module">
+  import { run } from './crate.test.js';
+  const out = document.getElementById('out'); out.textContent = '';
+  const failed = await run(l => { out.textContent += l + '\n'; });
+  document.title = failed ? `FAIL (${failed})` : 'PASS';
+</script></body></html>

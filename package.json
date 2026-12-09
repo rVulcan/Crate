@@ -5,7 +5,8 @@
   "description": "Crate music player: Android (Capacitor) and Windows/Linux (Tauri) builds of one web app",
   "scripts": {
     "desktop": "tauri build",
-    "android": "cap sync android"
+    "android": "cap sync android",
+    "test": "node tests/run.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",

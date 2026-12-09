@@ -11,7 +11,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-apps
+  # One queue per branch, so a test build of a branch never cancels a build of main.
+  group: build-apps-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -283,7 +284,9 @@ jobs:
   release:
     name: Publish to Releases
     needs: [desktop, windows, android]
-    if: ${{ !cancelled() }}
+    # Only main publishes the Release the phone and PC install from. Other branches (Run workflow on a branch)
+    # stop after the builds; download their installers from the run's Artifacts.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
