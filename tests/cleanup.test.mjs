@@ -296,3 +296,42 @@ test('files Crate cannot write are skipped and logged', async () => {
   assert.equal((await c.fixTags([file], io, 'r1')).length, 0);
   assert.deepEqual(c.skippedFiles().map(s => s.reason), ['added through the file picker']);
 });
+
+/* ---------------- albums page completeness (the rule from albums.js, reused) ---------------- */
+import { libraryAlbums, isComplete } from '../www/js/albums.js';
+import { albumIndex, albumProgress } from '../www/js/history.js';
+
+test('albums page: only full albums, and merging never changes that', () => {
+  const tracks = Array.from({ length: 3 }, (_, i) => sp(`t${i}`, `Track ${i}`, 'Band', 200000 + i * 10000, { albumId: 'A1', album: 'Record' }));
+  const full = { provider: 'spotify', id: 'A1', title: 'Record', count: 3, tracks };
+  const partial = { provider: 'spotify', id: 'A2', title: 'Half', count: 3, tracks: tracks.slice(0, 2) };
+  assert.deepEqual(libraryAlbums([full, partial]).map(a => a.id), ['A1']);
+  // merge one album track with your own file and a YouTube copy
+  const c = createCleanup(memStore());
+  c.mergeDuplicates([...tracks, lo('f1', 'Track 1', 'Band', 210500), yt('y1', 'Band - Track 1', 'Band', 209800)], 'r1');
+  assert.equal(c.members('spotify:t1').length, 3);
+  // the album is still complete, still listed, and still shows all its songs, the album's own copy first
+  assert.ok(isComplete(full));
+  assert.deepEqual(libraryAlbums([full, partial]).map(a => a.id), ['A1']);
+  assert.deepEqual(c.dedupe(full.tracks).map(t => t.id), ['t0', 't1', 't2']);
+  // songs merged elsewhere never turn a partial album into a full one
+  assert.deepEqual(libraryAlbums([{ ...partial, tracks: c.dedupe([...partial.tracks, lo('f1', 'Track 1', 'Band', 210500)]) }]).map(a => a.id), []);
+});
+
+test('album progress counts a play of any source of a merged song, once', () => {
+  const tracks = Array.from({ length: 3 }, (_, i) => sp(`t${i}`, `Track ${i}`, 'Band', 200000 + i * 10000, { albumId: 'A1' }));
+  const album = { id: 'spotify:A1', tracks, count: 3 };
+  const c = createCleanup(memStore());
+  c.mergeDuplicates([...tracks, lo('f1', 'Track 1', 'Band', 210500), sp('s9', 'Track 1', 'Band', 210000, { albumId: 'SINGLE' })], 'r1');
+  // played the local file twice and the album's own copy once; another album's copy of the song too
+  const songs = { 'local:f1': { n: 2, first: 1, last: 5 }, 'spotify:t1': { n: 1, first: 3, last: 3, al: 'spotify:A1' }, 'spotify:s9': { n: 1, first: 4, last: 4, al: 'spotify:SINGLE' } };
+  const folded = c.foldSongs(songs);
+  const p = albumProgress(album, folded, albumIndex(folded));
+  assert.equal(p.played, 1);                   // one song of the album, not three
+  assert.equal(p.last, 5);
+  assert.equal(folded['spotify:t1'].n, 4);     // every play of the song, counted once each
+  assert.equal(folded['spotify:s9'].al, 'spotify:SINGLE');
+  assert.equal(albumProgress({ id: 'spotify:SINGLE', tracks: [], count: 1 }, folded, albumIndex(folded)).played, 1);
+  // the stored history itself is untouched
+  assert.equal(songs['spotify:t1'].n, 1);
+});
