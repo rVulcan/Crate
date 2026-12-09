@@ -360,6 +360,11 @@ export const spotify = {
       artists: (j.artists?.items || []).filter(Boolean).map(toArtist),
     };
   },
+  // One page of album results (Spotify search returns at most 10 per page). Album objects carry total_tracks.
+  async searchAlbums(q, offset = 0) {
+    const j = await api(`/search?type=album&limit=10&offset=${offset}&q=${encodeURIComponent(q)}`);
+    return { albums: (j.albums?.items || []).filter(Boolean).map(toAlbum), more: !!j.albums?.next };
+  },
   async album(id) {
     const a = await api(`/albums/${id}`);
     let items = a.tracks?.items || [];

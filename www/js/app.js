@@ -5,6 +5,8 @@ import { local } from './providers/local.js';
 import { audioEngine } from './providers/audio.js';
 import { background } from './bg.js';
 import { viz, STYLES } from './viz.js';
+import { createHistory, createTracker, albumIndex, albumProgress, listenedAlbums } from './history.js';
+import { albumEntry, libraryAlbums, isLegacy, visibleTracks as visibleIn, hideTrack } from './albums.js';
 
 /* ================= basics ================= */
 const P = { spotify, youtube, apple, local };
@@ -26,7 +28,7 @@ const store = {
 };
 
 const S = {
-  results: { tracks: [], albums: [], artists: [] }, filter: 'all', lastQ: '',
+  results: { tracks: [], albums: [], artists: [] }, filter: 'all', kind: 'all', lastQ: '', albumMore: {},
   queue: store.get('crate.queue', []).filter(t => t.provider !== 'local'),
   index: -1, cur: null, shuffle: false, repeat: false,
   liked: store.get('crate.liked', []),
@@ -38,7 +40,10 @@ const S = {
   view: 'playlists', prevView: 'playlists', pages: [],
   sel: { albums: null, playlists: 'liked' }, libFilter: { albums: '', playlists: '' },
   libView: store.get('crate.libView', 'wheel'),   // 'wheel' (cover wheel) or 'list'
+  albumsMode: store.get('crate.albumsMode', 'all'), // 'all' or 'listened' (albums you've listened to)
 };
+// Crate's own listening history (this device only; see history.js).
+const hist = createHistory(store);
 let version = 0;   // bumps whenever library data changes (cache key for derived albums)
 let likedKeys = new Set(S.liked.map(key));
 const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); store.set('crate.liked', S.liked); version++; };
@@ -131,40 +136,39 @@ function markLiked(t) {
 
 /* ================= library data ================= */
 const isSpotifyList = p => p.source === 'spotify' || String(p.id).startsWith('sp-');
-function visibleTracks(p) {
-  const h = S.hidden.tracks[p.id];
-  if (!h?.length) return p.tracks;
-  const set = new Set(h); return p.tracks.filter(t => !set.has(key(t)));
-}
+const visibleTracks = p => visibleIn(p.tracks, S.hidden.tracks, p.id);
 function allPlaylists() {
   const hid = new Set(S.hidden.playlists);
   return [{ id: 'liked', type: 'playlist', name: 'Liked songs', by: 'You', tracks: S.liked, builtin: true },
     ...S.playlists.filter(p => !hid.has(p.id)).map(p => ({ ...p, type: 'playlist', tracks: visibleTracks(p) }))];
 }
 const albumKey = t => t.albumId ? `${t.provider}:${t.albumId}` : `n:${(t.album || '').toLowerCase()}|${(t.artist || '').split(',')[0].trim().toLowerCase()}`;
+// Albums are only whole albums added from Search or an album page, and only while complete (albums.js).
+// Liked songs and playlist songs stay songs: they no longer build albums automatically.
 let albumCache = { v: -1, list: [] };
 function allAlbums() {
   if (albumCache.v === version) return albumCache.list;
-  const map = new Map();
-  for (const a of S.saved) {
-    const k = `${a.provider}:${a.id}`;
-    map.set(k, { ...a, type: 'album', id: k, albumId: a.id, name: a.title, by: a.artist, tracks: (a.tracks || []).slice(), saved: true });
-  }
-  const seen = new Map();
-  for (const t of [...S.liked, ...allPlaylists().slice(1).flatMap(p => p.tracks)]) {
-    if (!t.album || t.provider === 'local') continue;
-    const k = albumKey(t);
-    if (!map.has(k)) map.set(k, { type: 'album', id: k, provider: t.provider, albumId: t.albumId, name: t.album, by: (t.artist || '').split(',')[0].trim(), artists: t.artists, art: t.art, thumb: t.thumb, tracks: [] });
-    const a = map.get(k);
-    if (a.saved) continue;
-    const s = seen.get(k) || new Set(); seen.set(k, s);
-    if (!s.has(key(t))) { s.add(key(t)); a.tracks.push(t); }
-  }
-  const hid = new Set(S.hidden.albums);
-  albumCache = { v: version, list: [...map.values()].filter(a => !hid.has(a.id)).sort((a, b) => a.name.localeCompare(b.name)) };
+  albumCache = {
+    v: version,
+    list: libraryAlbums(S.saved, S.hidden.albums).map(a => {
+      const k = `${a.provider}:${a.id}`;
+      // tracks = what's shown (minus removed songs); allTracks = the whole album, for progress.
+      return { ...a, type: 'album', id: k, albumId: a.id, name: a.title, by: a.artist, allTracks: a.tracks || [], tracks: visibleIn(a.tracks || [], S.hidden.tracks, k), saved: true };
+    }).sort((a, b) => a.name.localeCompare(b.name)),
+  };
   return albumCache.list;
 }
-const collections = kind => kind === 'albums' ? allAlbums() : allPlaylists();
+// Progress through an album, from the listening history.
+// The album -> played songs index is rebuilt only when a new counted play is recorded.
+let histV = 0, idxCache = { v: -1, idx: null };
+const songIdx = () => idxCache.v === histV ? idxCache.idx : (idxCache = { v: histV, idx: albumIndex(hist.songs) }).idx;
+const progressOf = c => albumProgress({ id: c.id, tracks: c.allTracks, count: c.count }, hist.songs, songIdx());
+const progressText = p => p && p.played ? `${p.played} of ${p.total} played` : '';
+function shownAlbums() {
+  const all = allAlbums();
+  return S.albumsMode === 'listened' ? listenedAlbums(all.map(c => ({ ...c, tracks: c.allTracks, real: c })), hist.songs, songIdx()).map(x => x.real) : all;
+}
+const collections = kind => kind === 'albums' ? shownAlbums() : allPlaylists();
 const findColl = (kind, id) => collections(kind).find(c => c.id === id);
 
 /* ================= navigation ================= */
@@ -208,8 +212,9 @@ function back() {
 /* ================= library view: wheel or list on the left, songs on the right ================= */
 function libItemHtml(c, on) {
   const n = c.tracks.length;
+  const pr = c.type === 'album' ? progressText(progressOf(c)) : '';
   const sub = c.type === 'album'
-    ? `${dot(c.provider)}${esc(c.by || '')}`
+    ? `${dot(c.provider)}${esc(c.by || '')}${pr ? ` · ${pr}` : ''}`
     : `${isSpotifyList(c) ? dot('spotify') : ''}${c.builtin ? 'Your likes' : 'Playlist'} · ${n} song${n === 1 ? '' : 's'}`;
   return `<div class="li${on ? ' on' : ''}" role="option" aria-selected="${on}" tabindex="0" data-sel="${esc(c.id)}">
     <span class="cv">${coverOf(c)}</span><span><b>${esc(c.name)}</b><small>${sub}</small></span>
@@ -218,6 +223,8 @@ function libItemHtml(c, on) {
 function renderLibrary(anim) {
   const kind = S.view;
   $('#libNew').hidden = kind !== 'playlists';
+  $('#albMode').hidden = kind !== 'albums';
+  $$('#albMode [data-amode]').forEach(b => b.classList.toggle('on', b.dataset.amode === S.albumsMode));
   $('#libFilter').value = S.libFilter[kind];
   $('.lf').classList.toggle('has', !!S.libFilter[kind]);
   const all = collections(kind);
@@ -229,7 +236,7 @@ function renderLibList() {
   const kind = S.view, f = S.libFilter[kind].toLowerCase();
   const all = collections(kind);
   const shown = f ? all.filter(c => `${c.name} ${c.by || ''}`.toLowerCase().includes(f)) : all;
-  const empty = `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? 'Albums appear here as you like songs, add them to playlists, or save albums from album pages.' : 'No playlists yet.'}</div>`;
+  const empty = `<div class="empty">${f ? 'Nothing matches.' : kind === 'albums' ? (S.albumsMode === 'listened' ? `Albums you play show up here, most recent first. Crate's history on this device started ${new Date(hist.since).toLocaleDateString()}.` : 'Albums appear here when you add a whole album from Search or an album page.') : 'No playlists yet.'}</div>`;
   const foot = '';   // restoring removed items lives in Settings → Library
   const wheelOn = S.libView === 'wheel';
   $('#vWheel').classList.toggle('on', wheelOn); $('#vList').classList.toggle('on', !wheelOn);
@@ -288,7 +295,8 @@ function drawWheel() {
 function captionWheel() {
   const c = W.items[W.center], cap = $('#wcap'); if (!c) return;
   const n = c.tracks.length;
-  cap.innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${isSpotifyList(c) ? dot('spotify') : ''}${n} song${n === 1 ? '' : 's'}`}</small>${W.foot}`;
+  const pr = c.type === 'album' ? progressText(progressOf(c)) : '';
+  cap.innerHTML = `<b>${esc(c.name)}</b><small>${c.type === 'album' ? `${dot(c.provider)}${esc(c.by || '')}` : `${isSpotifyList(c) ? dot('spotify') : ''}${n} song${n === 1 ? '' : 's'}`}</small>${pr ? `<small>${pr}</small>` : ''}${W.foot}`;
 }
 function wheelGo(t, free) {
   if (!W.items.length) return;
@@ -399,6 +407,12 @@ function heroHtml({ cover, round, kind, title, sub, buttons, backBtn }) {
     <div class="kind">${kind}</div><h1>${esc(title)}</h1><p class="sub">${sub}</p><div class="btns">${buttons}</div></div></div>`;
 }
 const playBtns = extra => `<button class="btn" data-col="play">${I.play}Play</button><button class="btn alt" data-col="shuffle">${I.shuffle}Shuffle</button>${extra || ''}`;
+// "7 of 12 played" with a thin bar, from the listening history.
+function albumProgressHtml(c) {
+  const p = progressOf(c);
+  if (!p.total) return '';
+  return `<span class="prog" title="Songs on this album you've played in Crate"><i style="--p:${(p.played / p.total * 100).toFixed(1)}%"></i>${p.played} of ${p.total} played</span>`;
+}
 function renderLibMain(anim, from) {
   const kind = S.view, el = $('#libMain');
   const c = findColl(kind, S.sel[kind]);
@@ -411,8 +425,8 @@ function renderLibMain(anim, from) {
     const artist = c.artists?.[0] || (c.artistId ? { id: c.artistId, name: c.by } : { name: c.by });
     el._artist = { provider: c.provider, ...artist };
     hero = heroHtml({
-      cover: coverOf(c, true), kind: `${dot(c.provider)}Album${c.saved ? ' · saved' : ''}`, title: c.name,
-      sub: `<button data-col="artist">${esc(c.by || '')}</button>${c.year ? ` · ${esc(c.year)}` : ''} · ${count}${c.saved ? '' : ' in your library'}`,
+      cover: coverOf(c, true), kind: `${dot(c.provider)}Album`, title: c.name,
+      sub: `<button data-col="artist">${esc(c.by || '')}</button>${c.year ? ` · ${esc(c.year)}` : ''} · ${count}${albumProgressHtml(c)}`,
       buttons: playBtns(`${c.albumId && P[c.provider]?.album ? '<button class="btn alt" data-col="full">Full album</button>' : ''}<button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn: `<button class="back m" data-libback>${I.back}Albums</button>`,
     });
@@ -460,6 +474,10 @@ function selectItem(id, { open = true, fly = false } = {}) {
 }
 $('#libFilter').addEventListener('input', e => { S.libFilter[S.view] = e.target.value; $('.lf').classList.toggle('has', !!e.target.value); renderLibList(); });
 $('#libNew').onclick = () => openPlDialog(null);
+$('#albMode').addEventListener('click', e => {
+  const b = e.target.closest('[data-amode]'); if (!b || b.dataset.amode === S.albumsMode) return;
+  S.albumsMode = b.dataset.amode; store.set('crate.albumsMode', S.albumsMode); renderLibrary(true);
+});
 $('#libMain').addEventListener('click', e => {
   if (e.target.closest('[data-libback]')) return $('#lib').classList.remove('open');
   const b = e.target.closest('[data-col]'); if (!b) return;
@@ -488,12 +506,12 @@ async function renderPage() {
   }
   el._data = data;
   if (p.type === 'album') {
-    const saved = S.saved.some(a => a.provider === data.provider && a.id === data.id);
+    const saved = inLibrary(data);
     el.innerHTML = `<div class="detail enter">${heroHtml({
       cover: `<span class="mosaic">${img(data.art, 'one') || `<span class="none">${I.note}</span>`}</span>`,
       kind: `${dot(data.provider)}${data.type === 'single' ? 'Single' : 'Album'}`, title: data.title,
       sub: `<button data-col="artist">${esc(data.artist)}</button>${data.year ? ` · ${esc(data.year)}` : ''} · ${data.tracks.length} songs`,
-      buttons: playBtns(`<button class="btn alt" data-col="save">${saved ? 'Saved ✓' : 'Save to library'}</button><button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
+      buttons: playBtns(`<button class="btn alt" data-col="save">${saved ? 'In your library ✓' : 'Add album'}</button><button class="round-btn" data-col="more" aria-label="More">${I.dots}</button>`),
       backBtn,
     })}<div class="list" id="pageTracks"></div></div>`;
     mountList($('#pageTracks'), data.tracks, `page:${ck}`, '<div class="empty">No playable songs on this album.</div>');
@@ -531,6 +549,7 @@ function openArtist(a) {
 }
 function openAlbumFor(t) {
   if (t.albumId && P[t.provider]?.album) return openPage({ type: 'album', provider: t.provider, id: t.albumId });
+  if (S.albumsMode !== 'all' && allAlbums().some(a => a.id === albumKey(t))) S.albumsMode = 'all';
   const k = albumKey(t);
   if (allAlbums().some(a => a.id === k)) { S.sel.albums = k; show('albums'); $('#lib').classList.add('open'); return; }
   toast('No album page for this song');
@@ -549,15 +568,41 @@ $('#pageBody').addEventListener('click', e => {
     { label: 'Go to artist', fn: () => openArtist({ provider: d.provider, id: d.artistId, name: d.artist }) },
   ], d.title);
 });
-function toggleSaveAlbum(d, btn) {
-  const i = S.saved.findIndex(a => a.provider === d.provider && a.id === d.id);
-  if (i >= 0) { S.saved.splice(i, 1); btn.textContent = 'Save to library'; toast('Removed from your albums'); }
-  else {
-    S.saved.unshift({ provider: d.provider, id: d.id, title: d.title, artist: d.artist, artistId: d.artistId, art: d.art, thumb: d.thumb, year: d.year, tracks: d.tracks });
-    S.hidden.albums = S.hidden.albums.filter(k => k !== `${d.provider}:${d.id}`); saveHidden();
-    btn.textContent = 'Saved ✓'; toast('Saved to your albums');
+/* ---- adding whole albums (albums.js has the rules) ---- */
+const inLibrary = d => allAlbums().some(a => a.id === `${d.provider}:${d.id}`);
+// Adds every track of the album at once, or nothing if the service didn't return the whole album.
+function addAlbum(d) {
+  const k = `${d.provider}:${d.id}`;
+  if (S.saved.some(a => `${a.provider}:${a.id}` === k) && !inLibrary(d)) {
+    // Removed earlier with the ⋯ menu (kept so Restore works): adding again brings it back whole.
+    S.hidden.albums = S.hidden.albums.filter(x => x !== k); delete S.hidden.tracks[k]; saveHidden();
+    toast(`Added ${d.title} to your albums`); return true;
   }
-  saveSaved();
+  if (inLibrary(d)) return true;
+  const r = albumEntry(d);
+  if (!r.ok) {
+    toast(r.total ? `${P[d.provider].name} returned ${r.got} of ${r.total} songs on ${d.title}, so it wasn't added (only whole albums go in your library).` : `Couldn't tell how many songs ${d.title} has, so it wasn't added.`);
+    return false;
+  }
+  S.saved.unshift(r.entry); saveSaved();
+  S.hidden.albums = S.hidden.albums.filter(x => x !== k); delete S.hidden.tracks[k]; saveHidden();
+  toast(`Added ${d.title} (${r.entry.tracks.length} songs) to your albums`);
+  return true;
+}
+function toggleSaveAlbum(d, btn) {
+  if (inLibrary(d)) { removeAlbum(allAlbums().find(a => a.id === `${d.provider}:${d.id}`), () => { btn.textContent = 'In your library ✓'; }); btn.textContent = 'Add album'; return; }
+  if (addAlbum(d)) btn.textContent = 'In your library ✓';
+}
+// Search results: add an album straight from its card (loads the album first).
+async function addAlbumById(provider, id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const ck = `album:${provider}:${id}`;
+    let d = pageCache.get(ck);
+    if (!d) { d = await P[provider].album(id); pageCache.set(ck, d); }
+    if (addAlbum(d) && btn) { btn.classList.add('in'); btn.setAttribute('aria-label', 'In your library'); }
+  } catch (err) { toast(`Couldn't load that album. ${err.message}`); }
+  finally { if (btn) btn.disabled = false; }
 }
 const albumCard = a => `<button class="card" data-open="album" data-p="${esc(a.provider)}" data-id="${esc(a.id)}">
   <span class="cv">${img(a.thumb || a.art) || `<span class="initial">${I.note}</span>`}</span><b>${esc(a.title)}</b><small>${dot(a.provider)}${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ''}</small></button>`;
@@ -615,6 +660,9 @@ function trackMenu(anchor, t, ctx, i) {
   else if (ctx.startsWith('pl:') && ctx !== 'pl:liked') {
     const p = S.playlists.find(x => x.id === ctx.slice(3));
     if (p) items.push('-', { label: isSpotifyList(p) ? 'Remove from this playlist (in Crate)' : 'Remove from this playlist', danger: true, fn: () => removeFromPlaylist(p, t) });
+  } else if (ctx.startsWith('al:')) {
+    const c = allAlbums().find(a => a.id === ctx.slice(3));
+    if (c) items.push('-', { label: 'Remove from this album (in Crate)', danger: true, fn: () => removeFromAlbum(c, t) });
   }
   openMenu(anchor, items, t.title);
 }
@@ -628,8 +676,8 @@ function removeFromPlaylist(p, t) {
   const k = key(t);
   if (isSpotifyList(p)) {
     // Spotify playlists are rebuilt on every sync, so remember the removal instead of editing the copy.
-    (S.hidden.tracks[p.id] ||= []).push(k); saveHidden(); refreshLibrary();
-    toast(`Removed from ${p.name} in Crate (still in Spotify)`, () => { S.hidden.tracks[p.id] = S.hidden.tracks[p.id].filter(x => x !== k); saveHidden(); refreshLibrary(); });
+    const undo = hideTrack(S.hidden.tracks, p.id, t); saveHidden(); refreshLibrary();
+    toast(`Removed from ${p.name} in Crate (still in Spotify)`, () => { undo(); saveHidden(); refreshLibrary(); });
   } else {
     const i = p.tracks.findIndex(x => key(x) === k); if (i < 0) return;
     const [item] = p.tracks.splice(i, 1); savePl(); refreshLibrary();
@@ -655,16 +703,20 @@ function collectionMenu(anchor, c) {
   }
   openMenu(anchor, items, c.name);
 }
-function removeAlbum(c) {
-  const si = S.saved.findIndex(a => `${a.provider}:${a.id}` === c.id);
-  const savedItem = si >= 0 ? S.saved.splice(si, 1)[0] : null;
-  if (savedItem) saveSaved();
+// Removing an album hides it (like playlists), so Undo and Settings → Library → Restore bring it back.
+function removeAlbum(c, onUndo) {
+  if (!c) return;
   if (!S.hidden.albums.includes(c.id)) S.hidden.albums.push(c.id);
-  saveHidden(); renderLibrary(false);
+  saveHidden(); if (isLib(S.view)) renderLibrary(false);
   toast(`Removed ${c.name} from your albums`, () => {
-    if (savedItem) { S.saved.splice(si, 0, savedItem); saveSaved(); }
-    S.hidden.albums = S.hidden.albums.filter(k => k !== c.id); saveHidden(); S.sel.albums = c.id; renderLibrary(false);
+    S.hidden.albums = S.hidden.albums.filter(k => k !== c.id); saveHidden(); S.sel.albums = c.id;
+    if (isLib(S.view)) renderLibrary(false); onUndo?.();
   });
+}
+// Removing one song from an album: the album keeps showing; the song is hidden like a playlist removal.
+function removeFromAlbum(c, t) {
+  const undo = hideTrack(S.hidden.tracks, c.id, t); saveHidden(); refreshLibrary();
+  toast(`Removed from ${c.name} in Crate`, () => { undo(); saveHidden(); refreshLibrary(); });
 }
 function hidePlaylist(p) {
   S.hidden.playlists.push(p.id); saveHidden(); renderLibrary(false);
@@ -738,11 +790,41 @@ function renderChips() {
   const counts = {};
   for (const x of [...S.results.tracks, ...S.results.albums, ...S.results.artists]) counts[x.provider] = (counts[x.provider] || 0) + 1;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const kinds = [['all', 'All'], ['tracks', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists']].filter(([k]) => k === 'all' || S.results[k].length);
   $('#chips').innerHTML = !total ? '' :
+    `<div class="kinds">${kinds.map(([k, l]) => `<button class="chip${S.kind === k ? ' on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div>` +
     `<button class="chip${S.filter === 'all' ? ' on' : ''}" data-f="all">All</button>` +
     ORDER.filter(p => counts[p]).map(p => `<button class="chip${S.filter === p ? ' on' : ''}" data-f="${p}">${dot(p)}${esc(P[p].name)}</button>`).join('');
 }
-$('#chips').onclick = e => { const c = e.target.closest('[data-f]'); if (c) { S.filter = c.dataset.f; renderChips(); renderResults(); } };
+$('#chips').onclick = e => {
+  const k = e.target.closest('[data-kind]'); if (k) { S.kind = k.dataset.kind; renderChips(); renderResults(); return; }
+  const c = e.target.closest('[data-f]'); if (c) { S.filter = c.dataset.f; renderChips(); renderResults(); }
+};
+// Album search results as rows (like Spotify's Albums tab): cover, title, artist and year, and an add button.
+const albumRow = a => {
+  const inLib = inLibrary(a);
+  return `<div class="arow"><button class="arow-main" data-open="album" data-p="${esc(a.provider)}" data-id="${esc(a.id)}">
+    <span class="cv">${img(a.thumb || a.art) || I.note}</span><span><b>${esc(a.title)}</b><small>${dot(a.provider)}${a.type === 'single' ? 'Single' : a.type === 'compilation' ? 'Compilation' : 'Album'} · ${esc(a.artist)}${a.year ? ` · ${esc(a.year)}` : ''}${a.count ? ` · ${a.count} songs` : ''}</small></span></button>
+    <button class="addalb${inLib ? ' in' : ''}" data-addalbum data-p="${esc(a.provider)}" data-id="${esc(a.id)}" aria-label="${inLib ? 'In your library' : `Add ${esc(a.title)} to your albums`}"><svg viewBox="0 0 24 24"><path class="plus" d="M12 6v12M6 12h12"/><path class="tick" d="m6 12 4 4 8-8"/></svg></button></div>`;
+};
+$('#results').addEventListener('click', e => {
+  const add = e.target.closest('[data-addalbum]');
+  if (add) { e.stopPropagation(); if (!add.classList.contains('in')) addAlbumById(add.dataset.p, add.dataset.id, add); return; }
+  if (e.target.closest('[data-morealbums]')) moreAlbums(e.target.closest('[data-morealbums]'));
+});
+// Next page of album results (10 at a time, Spotify's page size).
+async function moreAlbums(btn) {
+  const q = S.lastQ; btn.disabled = true; btn.textContent = 'Loading…';
+  try {
+    const off = S.albumMore.spotify || 10;
+    const r = await spotify.searchAlbums(q, off);
+    if (q !== S.lastQ) return;
+    const have = new Set(S.results.albums.map(a => `${a.provider}:${a.id}`));
+    S.results.albums.push(...r.albums.filter(a => !have.has(`${a.provider}:${a.id}`)));
+    S.albumMore.spotify = r.more ? off + 10 : null;
+    renderResults();
+  } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = 'More albums'; }
+}
 function renderResults() {
   const el = $('#results');
   if (!S.lastQ) {
@@ -751,8 +833,14 @@ function renderResults() {
     return;
   }
   const f = x => S.filter === 'all' || x.provider === S.filter;
-  const tracks = S.results.tracks.filter(f), albums = S.results.albums.filter(f), artists = S.results.artists.filter(f);
+  const want = k => S.kind === 'all' || S.kind === k;
+  const tracks = want('tracks') ? S.results.tracks.filter(f) : [], albums = want('albums') ? S.results.albums.filter(f) : [], artists = want('artists') ? S.results.artists.filter(f) : [];
   if (!tracks.length && !albums.length && !artists.length) { el.innerHTML = `<div class="empty">No results for "${esc(S.lastQ)}".</div>`; return; }
+  if (S.kind === 'albums') {
+    const more = S.albumMore.spotify && (S.filter === 'all' || S.filter === 'spotify');
+    el.innerHTML = `<div class="arows">${albums.map(albumRow).join('')}</div>${more ? '<button class="btn alt morebtn" data-morealbums>More albums</button>' : ''}`;
+    return;
+  }
   el.innerHTML = `${artists.length ? `<h3 class="sect">Artists</h3><div class="shelf-x">${artists.map(artistCard).join('')}</div>` : ''}
     ${albums.length ? `<h3 class="sect">Albums</h3><div class="shelf-x">${albums.map(albumCard).join('')}</div>` : ''}
     ${tracks.length ? '<h3 class="sect">Songs</h3><div class="list" id="resTracks"></div>' : ''}`;
@@ -763,7 +851,7 @@ $('#searchForm').onsubmit = async e => {
   e.preventDefault();
   const q = $('#q').value.trim(); if (!q) return;
   $('#q').blur();
-  S.lastQ = q; S.filter = 'all';
+  S.lastQ = q; S.filter = 'all'; S.kind = 'all'; S.albumMore = {};
   $('#results').innerHTML = '<div class="loading">Searching…</div>'; $('#chips').innerHTML = '';
   const active = ORDER.filter(p => P[p].ready());
   const settled = await Promise.allSettled(active.map(p => P[p].searchAll ? P[p].searchAll(q) : P[p].search(q).then(tracks => ({ tracks }))));
@@ -773,8 +861,39 @@ $('#searchForm').onsubmit = async e => {
     albums: interleave(res.map(r => r.albums || [])),
     artists: interleave(res.map(r => r.artists || [])).slice(0, 12),
   };
+  if (active.includes('spotify') && (res[active.indexOf('spotify')].albums || []).length >= 10) S.albumMore.spotify = 10;
   renderChips(); renderResults();
 };
+
+/* ================= listening history: recording plays =================
+   Every song played in Crate is written down when it ends, is skipped, or another song starts (history.js
+   decides whether it counts). The play in progress is saved every few seconds, so closing the app mid-song
+   still keeps it. Auto-advance is untouched: recording sits beside the existing ended() callback. */
+const tracker = createTracker();
+const OPEN_KEY = 'crate.history.open';
+const provState = () => { try { return curProvider?.state(); } catch { return null; } };
+function endPlay(ended = false) {
+  const p = tracker.stop(provState(), ended);
+  try { localStorage.removeItem(OPEN_KEY); } catch {}
+  if (!p) return;
+  const r = hist.record(p);
+  if (r?.counted) histV++;
+  if (r?.counted && S.view === 'albums' && p.track.albumId) refreshLibrary();
+}
+{
+  // A play left open when the app was last closed: write it down now.
+  const open = store.get(OPEN_KEY, null);
+  if (open?.track) { tracker.restore(open); const p = tracker.stop(null); if (p && hist.record(p)?.counted) histV++; }
+  try { localStorage.removeItem(OPEN_KEY); } catch {}
+}
+let lastSnap = 0;
+setInterval(() => {
+  if (!tracker.current) return;
+  const st = provState(); if (st) tracker.tick(st);
+  if (Date.now() - lastSnap > 5000) { lastSnap = Date.now(); store.set(OPEN_KEY, tracker.snapshot()); }
+}, 1000);
+addEventListener('pagehide', () => { if (tracker.current) store.set(OPEN_KEY, tracker.snapshot()); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && tracker.current) store.set(OPEN_KEY, tracker.snapshot()); });
 
 /* ================= playback ================= */
 let curProvider = null;
@@ -786,10 +905,12 @@ function playList(list, i, shuffle) {
 async function playIndex(i) {
   if (i < 0 || i >= S.queue.length) return;
   const t = S.queue[i];
+  endPlay();                       // the song that was playing (if any) goes into history first
   if (curProvider && curProvider !== P[t.provider]) curProvider.stop();
   S.index = i; S.cur = t; curProvider = P[t.provider];
   saveQ(); renderNow(); markCurrent();
   if (S.view === 'queue') renderQueue();
+  tracker.start(t);
   try {
     curProvider.setVolume?.(S.volume); await curProvider.play(t); curProvider.setVolume?.(S.volume);
     if (t.provider === 'spotify' && S.cur === t) $('#nowSvc').innerHTML = `${dot('spotify')}Spotify${spotify.connect ? ' · playing through the Spotify app' : ''}`;
@@ -808,7 +929,7 @@ function prev() {
   if (st && st.position > 3000) return curProvider.seek(0);
   playIndex(Math.max(0, S.index - 1));
 }
-const ended = () => next(true);
+const ended = () => { endPlay(true); next(true); };
 audioEngine.setEnded(ended); youtube.setEnded(ended); spotify.setEnded(ended);
 function togglePlay() {
   if (!curProvider) { if (S.queue.length) playIndex(Math.max(0, S.index)); return; }
@@ -941,7 +1062,9 @@ function syncSpotify({ quiet = false } = {}) {
 /* ================= settings ================= */
 function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
-  const h = S.hidden, removedCount = h.playlists.length + h.albums.length + h.likes.length + Object.values(h.tracks).reduce((a, b) => a + b.length, 0);
+  // Only albums that can come back count (removals of the old automatic albums no longer apply).
+  const savedIds = new Set(S.saved.map(a => `${a.provider}:${a.id}`));
+  const h = { ...S.hidden, albums: S.hidden.albums.filter(k => savedIds.has(k)) }, removedCount = h.playlists.length + h.albums.length + h.likes.length + Object.values(h.tracks).reduce((a, b) => a + b.length, 0);
   const modes = [['scene', 'Mountains'], ['colors', 'Album colors'], ['visual', 'Visualizer'], ['photo', 'Your photo'], ['off', 'Plain']];
   $('#services').innerHTML = `
   <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
@@ -966,6 +1089,7 @@ function renderServices() {
     <button class="btn alt" id="apTog">${apple.ready() ? 'Turn off' : 'Turn on'}</button></div>
   <div class="set"><h3>${dot('local')}This device</h3><span class="status ${local.count() ? 'ok' : ''}">${local.count()} files loaded</span><p>${local.blurb}</p>
     <button class="btn" id="addFiles">Add music files</button></div>
+  <div class="set"><h3>Listening history</h3><p>Crate keeps its own history of what you play here, from every service. It started ${esc(new Date(hist.since).toLocaleDateString())} and stays on this device (no Spotify import, no syncing). ${hist.plays()} play${hist.plays() === 1 ? '' : 's'} recorded; a song counts once 30 seconds or half of it has played.</p></div>
   <div class="set"><h3>Library</h3><p>${removedCount ? `${removedCount} item${removedCount === 1 ? '' : 's'} removed from Crate's library (playlists, albums, songs). Removing never changes Spotify.` : 'Nothing removed. Use the ⋯ menu on a playlist, album or song to remove it from Crate.'}</p>
     ${removedCount ? `<div class="row2">${h.playlists.length ? `<button class="btn alt" data-restore="playlists">Restore ${h.playlists.length} playlist${h.playlists.length === 1 ? '' : 's'}</button>` : ''}${h.albums.length ? `<button class="btn alt" data-restore="albums">Restore ${h.albums.length} album${h.albums.length === 1 ? '' : 's'}</button>` : ''}<button class="btn alt" id="restoreAll">Restore everything</button></div>` : ''}</div>`;
   $$('#services [data-bg]').forEach(b => b.onclick = () => {
@@ -995,7 +1119,7 @@ $('#photoIn').onchange = async e => {
   try { await background.setPhoto(f); toast('Background photo set'); } catch (err) { toast(err.message); }
   if (S.view === 'services') renderServices();
 };
-function showLocal() { S.results = { tracks: local.all(), albums: [], artists: [] }; S.lastQ = 'your files'; S.filter = 'all'; show('search'); renderChips(); renderResults(); }
+function showLocal() { S.results = { tracks: local.all(), albums: [], artists: [] }; S.lastQ = 'your files'; S.filter = 'all'; S.kind = 'all'; S.albumMore = {}; show('search'); renderChips(); renderResults(); }
 $('#files').onchange = e => { const n = local.add(e.target.files); e.target.value = ''; toast(`${n} local files ready`); showLocal(); };
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { local.add(e.dataTransfer.files); toast(`${local.count()} local files ready`); showLocal(); } });
@@ -1031,6 +1155,18 @@ if (window.Capacitor?.isNativePlatform?.()) {
   // Android back button: step back inside Crate first, then send the app to the background.
   capListen('App', 'backButton', () => { if (!back()) capCall('App', 'minimizeApp').catch(() => {}); });
 }
+// Albums saved by older versions of Crate have no total track count yet: fill it in from the service,
+// a few at a time, so the completeness rule can apply to them too.
+async function backfillAlbumCounts() {
+  let changed = false;
+  for (const a of S.saved.filter(isLegacy).slice(0, 25)) {
+    if (!P[a.provider]?.album || !P[a.provider].ready()) continue;
+    try { const d = await P[a.provider].album(a.id); if (d.count > 0) { a.count = d.count; if (d.tracks.length > a.tracks.length) a.tracks = d.tracks; changed = true; } }
+    catch {}
+  }
+  if (changed) { saveSaved(); refreshLibrary(); }
+}
+setTimeout(backfillAlbumCounts, 8000);
 renderResults(); setPlayIcon(true);
 let lastView = null; try { lastView = localStorage.getItem('crate.view'); } catch {}
 show(['albums', 'playlists', 'search', 'queue'].includes(lastView) ? lastView : (S.liked.length || S.playlists.length ? 'playlists' : 'search'));
