@@ -1,5 +1,5 @@
 // Caches the app itself so it opens instantly and installs as an app. Music and API calls always go to the network.
-const V = 'crate-v6';
+const V = 'crate-v7';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/bg.js', 'js/history.js', 'js/albums.js', 'js/providers/audio.js', 'js/providers/apple.js', 'js/providers/local.js', 'js/providers/youtube.js', 'js/providers/spotify.js'];
 
