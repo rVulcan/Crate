@@ -164,7 +164,7 @@ test('games: reads what reg.exe prints', async () => {
 
 /* ---- the app window's own rules (electron/main.js) ---- */
 async function app() {
-  const t = { opened: [], sent: [], ipc: {}, on: {}, did: [], url: 'http://127.0.0.1:43117/' };
+  const t = { opened: [], sent: [], ipc: {}, on: {}, did: [], url: 'http://127.0.0.1:43127/' };
   class BrowserWindow {
     static fromWebContents() { return t.win; }
     constructor() { t.win = this; t.min = false; t.focused = false; }
@@ -186,8 +186,8 @@ async function app() {
 const frame = (url, parent = null) => ({ senderFrame: { url, parent } });
 test("app: only Crate's own page may list or start games", async () => {
   const t = await app(), play = e => t.ipc['crate:games:play'](e, '1'), list = e => t.ipc['crate:games:list'](e);
-  assert.equal(await play(frame('http://127.0.0.1:43117/?shell=1')), 'play 1'); assert.equal(await list(frame('http://127.0.0.1:43117/')), 'list');
-  for (const e of [frame('https://accounts.spotify.com/'), frame('http://127.0.0.1:43117/', {}), frame('http://127.0.0.1:431179/'), frame('http://127.0.0.1:43117.evil.com/'), { senderFrame: null }]) { await assert.rejects(play(e)); await assert.rejects(list(e)); }
+  assert.equal(await play(frame('http://127.0.0.1:43127/?shell=1')), 'play 1'); assert.equal(await list(frame('http://127.0.0.1:43127/')), 'list');
+  for (const e of [frame('https://accounts.spotify.com/'), frame('http://127.0.0.1:43127/', {}), frame('http://127.0.0.1:431279/'), frame('http://127.0.0.1:43127.evil.com/'), { senderFrame: null }]) { await assert.rejects(play(e)); await assert.rejects(list(e)); }
 });
 test('app: a page can open web links, never other programs', async () => {
   const t = await app();
