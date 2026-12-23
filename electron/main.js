@@ -5,13 +5,16 @@
 const { app, BrowserWindow, components, shell, ipcMain, session, desktopCapturer, dialog } = require('electron');
 const http = require('http');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
+const { execFile } = require('child_process');
+const { createGames, regReader } = require('./games.js');
 
 const WWW = path.join(__dirname, '..', 'www');
 const PORTS = [43117, 43118, 43119];
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
 };
 
@@ -23,15 +26,16 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/i, '').replace(/ crate\/\S+/i, '');
 
 if (!app.requestSingleInstanceLock()) app.quit();
-let win = null;
+let win = null, home = '';   // home: Crate's own local address
 
 function startServer() {
   const server = http.createServer((req, res) => {
     let rel = '/';
     try { rel = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname); } catch {}
     if (rel === '/' || rel === '') rel = '/index.html';
-    const file = path.normalize(path.join(WWW, rel));
-    if (!file.startsWith(WWW)) { res.writeHead(404); return res.end(); }
+    const art = rel.startsWith('/game-art/') ? games.artFile(rel) || '' : null;
+    const file = art ?? path.normalize(path.join(WWW, rel));
+    if (art === null ? !file.startsWith(WWW) : !art) { res.writeHead(404); return res.end(); }
     fs.readFile(file, (err, data) => {
       if (err) { res.writeHead(404); return res.end('Not found'); }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
@@ -62,17 +66,19 @@ function createWindow(port) {
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win.webContents.toggleDevTools();
   });
-  win.loadURL(`http://127.0.0.1:${port}/`);
+  home = `http://127.0.0.1:${port}/`;
+  win.loadURL(home);
 }
 
 // Window buttons drawn by Crate (see preload.js).
-let wasFull = false;
+let wasFull = false, consoleOpen = false;
 ipcMain.on('crate:win', (e, action) => {
   const w = BrowserWindow.fromWebContents(e.sender); if (!w) return;
   if (action === 'min') w.minimize();
   if (action === 'max') w.isMaximized() ? w.unmaximize() : w.maximize();
   if (action === 'close') w.close();
   // Console mode. If Crate was already full screen, leaving console mode keeps it that way.
+  if (action === 'full' || action === 'unfull') consoleOpen = action === 'full';
   if (action === 'full') { wasFull = w.isFullScreen(); w.setFullScreen(true); }
   if (action === 'unfull' && !wasFull) w.setFullScreen(false);
 });
@@ -120,6 +126,24 @@ ipcMain.handle('crate:files:write', async (e, p, bytes) => {
   return true;
 });
 ipcMain.on('crate:files:forget', (e, p) => { if (allowedSet().delete(p)) saveAllowed(); });
+
+// Installed Steam games, for console mode (see games.js). Only Crate's own page may ask.
+const games = createGames({
+  fsp: fs.promises, path, readReg: regReader(execFile, process.env.SystemRoot || 'C:\\Windows'), key: crypto.randomBytes(16).toString('hex'),
+  openExternal: url => shell.openExternal(url),
+  send: state => { if (win && !win.isDestroyed()) win.webContents.send('crate:games:state', state); },
+  // The game closed: show console mode again. Windows may only allow the taskbar button to flash.
+  front() {
+    if (!consoleOpen || !win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    if (!win.isFocused()) { win.flashFrame(true); win.once('focus', () => win.flashFrame(false)); }
+  },
+  now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout,
+});
+const ownPage = e => { if (!home || !e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(home)) throw new Error('not allowed'); };
+ipcMain.handle('crate:games:list', async e => { ownPage(e); return games.list(); });
+ipcMain.handle('crate:games:play', async (e, id) => { ownPage(e); return games.play(id); });
 
 // Visualizer: lets Crate listen to what the PC is playing (system audio loopback). The audio is only
 // measured for the animation; the screen picture that comes with the request is dropped straight away.
