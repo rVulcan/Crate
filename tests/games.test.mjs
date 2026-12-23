@@ -62,7 +62,7 @@ function setup({ files, steam = 'C:/Steam', noOpen } = {}) {
       if (t.hold) await t.hold;
       return { ...(t.regs[id] || t.reg) };
     },
-    openExternal: async u => { if (noOpen) throw new Error('no handler'); t.opened.push(u); }, send: s => t.sent.push(s), front: () => t.front++,
+    openExternal: async u => { if (noOpen) throw new Error('no handler'); t.opened.push(u); }, send: s => t.sent.push(s), front: force => { t.front++; t.forced = (t.forced || 0) + (force ? 1 : 0); },
     now: () => t.now, setTimer: fn => (t.timer = fn), clearTimer: () => { t.timer = null; },
   });
   t.tick = async (ms = 2000) => { t.now += ms; const fn = t.timer; t.timer = null; await fn?.(); };
@@ -122,9 +122,9 @@ test('games: starting another game stops watching the first', async () => {
   let go; t.hold = new Promise(r => (go = r));
   const pending = t.tick();                                  // still reading game 570...
   await t.games.play('10'); go(); t.hold = null; await pending;
-  assert.deepEqual(t.states(), ['570 starting', '10 starting']);
+  assert.deepEqual(t.states(), ['570 starting', '10 updating']);
   t.regs[10].Running = 1; await t.tick();
-  assert.deepEqual(t.states(), ['570 starting', '10 starting', '10 running']);
+  assert.deepEqual(t.states(), ['570 starting', '10 updating', '10 running']);
 });
 test('games: a failed read or a short gap does not count as closed', async () => {
   const t = setup(); await t.games.list(); await t.games.play('570');
@@ -142,6 +142,36 @@ test('games: a slow start is still noticed after giving up, and Play works meanw
   const u = setup(); await u.games.list(); await u.games.play('570'); await u.tick(121000); await u.games.play('570');
   assert.equal(u.opened.length, 2);
   await u.tick(121000); await u.tick(16 * 60000); assert.equal(u.timer, null);            // not for ever
+});
+const flags = (t, id, name, f) => { t.low[`${LIB}\\appmanifest_${id}.acf`.toLowerCase()][1] = manifest(id, name, f); };
+test('update: asks Steam, takes the screen back, says when it is ready, never starts the game', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('10');
+  assert.deepEqual(t.opened, ['steam://rungameid/10']); assert.deepEqual(t.states(), ['10 updating']);
+  t.reg.Updating = 1; flags(t, 10, 'CS', 1030); for (let i = 0; i < 30; i++) await t.tick();
+  assert.equal(t.front, 3); assert.equal(t.forced, 3);        // only in the first seconds, while Steam opens its window
+  t.reg.Updating = 0; await t.tick();                         // a pause between two parts of the update
+  assert.deepEqual(t.states(), ['10 updating']);
+  t.reg.Updating = 1; await t.tick(); t.reg.Updating = 0; flags(t, 10, 'CS', 4); await t.tick();
+  assert.deepEqual(t.states(), ['10 updating', '10 updated']); assert.equal(t.timer, null);
+  assert.equal(t.front, 3); assert.equal(t.opened.length, 1);
+  await t.games.play('10'); assert.equal(t.states().at(-1), '10 starting');
+});
+test('update: over before the first look still brings Crate back', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('10'); flags(t, 10, 'CS', 4); await t.tick();
+  assert.equal(t.states().at(-1), '10 updated'); assert.equal(t.forced, 1);
+});
+test('update: Crate did not know the game needed one', async () => {
+  const t = setup(); await t.games.list(); flags(t, 570, 'Dota 2', 1030); await t.games.play('570');
+  t.reg.Updating = 1; await t.tick(); assert.deepEqual(t.states(), ['570 starting', '570 updating']); assert.equal(t.forced, 1);
+});
+test('update: work before a normal start (shaders) does not pull Crate in front of the game', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('570'); t.reg.Updating = 1; await t.tick(); await t.tick();
+  t.reg.Updating = 0; t.reg.Running = 1; await t.tick(); assert.deepEqual(t.states(), ['570 starting', '570 running']); assert.equal(t.front, 0);
+});
+test('update: never starts, or its file cannot be read', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('10');
+  t.low[`${LIB}\\appmanifest_10.acf`.toLowerCase()][1] = ''; await t.tick(); assert.deepEqual(t.states(), ['10 updating']);
+  await t.tick(121000); assert.equal(t.states().at(-1), '10 failed');
 });
 test('games: a failed registry read is an error, not "no Steam"', async () => { const t = setup(); t.regFails = true; await assert.rejects(t.games.list()); });
 test('games: a file Steam is rewriting keeps its game; an uninstalled one goes', async () => {
@@ -170,7 +200,7 @@ async function app() {
     constructor() { t.win = this; t.min = false; t.focused = false; }
     webContents = { setWindowOpenHandler: f => (t.open = f), on: (n, f) => (t.on[n] = f), send: (...a) => t.sent.push(a), getURL: () => t.url };
     loadURL() {} isDestroyed() { return false; } isFullScreen() { return false; } setFullScreen() {} isMinimized() { return t.min; } once() {}
-    restore() { t.did.push('restore'); } show() { t.did.push('show'); } focus() { t.did.push('focus'); } isFocused() { return t.focused; } flashFrame(on) { t.did.push('flash ' + on); }
+    minimize() { t.did.push('minimize'); } restore() { t.did.push('restore'); } show() { t.did.push('show'); } focus() { t.did.push('focus'); } isFocused() { return t.focused; } flashFrame(on) { t.did.push('flash ' + on); }
   }
   const electron = { BrowserWindow, app: { commandLine: { appendSwitch() {} }, userAgentFallback: '', requestSingleInstanceLock: () => true, on() {}, quit() {}, whenReady: () => Promise.resolve() },
     ipcMain: { on: (n, f) => (t.ipc[n] = f), handle: (n, f) => (t.ipc[n] = f) }, shell: { openExternal: u => t.opened.push(u) }, desktopCapturer: {}, dialog: {},
@@ -207,6 +237,9 @@ test('app: comes back only in console mode, and does not pop up when minimised',
   t.ipc['crate:win']({}, 'full'); t.deps.front(); assert.deepEqual(did(), ['show', 'focus', 'flash true']);
   t.focused = true; t.deps.front(); assert.deepEqual(did(), ['show', 'focus']);
   t.min = true; t.deps.front(); assert.deepEqual(did(), ['flash true']); t.min = false;
+  t.deps.front(true); await new Promise(r => setTimeout(r, 400)); assert.deepEqual(did(), ['show', 'focus']);
+  t.focused = false; t.deps.front(true); await new Promise(r => setTimeout(r, 400));      // Windows refused the polite way
+  assert.deepEqual(did(), ['show', 'focus', 'minimize', 'restore', 'focus', 'flash true']);
   t.on['did-navigate'](); t.deps.front(); assert.deepEqual(did(), []);      // reloaded: normal Crate is showing
 });
 test('app: the local server gives art and its own files, nothing else', async () => {
@@ -275,7 +308,17 @@ test('play: refused by the app, and still running when the shell opens again', a
   const again = gameLibrary(fakeApi([G(1, 'A')], { id: '1', state: 'running' })); await settle();
   assert.equal(playState(again.games[0], again.active).text, 'Running');
 });
-test('play: says when Steam has to update first', () => assert.match(playState(G(1, 'A', 0, { updateNeeded: true }), null).note, /update/i));
+test('play: Update, Updating, then Play', async () => {
+  const a = fakeApi([G(1, 'A', 0, { updateNeeded: true })]), l = gameLibrary(a); await settle();
+  const st = () => playState(l.games[0], l.active);
+  assert.equal(st().text, 'Update'); assert.match(st().note, /update/i);
+  l.play('1'); assert.equal(st().text, 'Updating…'); l.play('1'); assert.deepEqual(a.played, ['1']);
+  a.hear({ id: '1', state: 'failed' }); assert.equal(st().text, 'Update'); assert.match(st().note, /update didn't start/);
+  l.play('1'); const before = a.listed; a.hear({ id: '1', state: 'updated' });
+  assert.equal(st().text, 'Play'); assert.match(st().note, /Ready to play/); assert.equal(a.listed, before + 1);
+  l.play('1'); assert.equal(st().text, 'Starting…');
+  l.close();
+});
 test('last played, in words', () => {
   const now = new Date(2026, 11, 22, 9).getTime(), day = 864e5;
   assert.equal(playedText(0, now), 'Never played');

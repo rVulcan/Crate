@@ -135,10 +135,17 @@ const games = createGames({
   openExternal: url => shell.openExternal(url),
   send: state => { if (win && !win.isDestroyed() && win.webContents.getURL().startsWith(home)) win.webContents.send('crate:games:state', state); },
   // The game closed: show console mode again. Windows may only allow the taskbar button to flash.
-  front() {
+  // force: Steam's window came up because of a button just pressed in Crate, so take the screen back from it.
+  front(force) {
     if (!consoleOpen || !win || win.isDestroyed()) return;
     if (!win.isMinimized()) { win.show(); win.focus(); }     // minimised on purpose: don't pop up
-    if (win.isMinimized() || !win.isFocused()) { win.flashFrame(true); win.once('focus', () => win.flashFrame(false)); }
+    const flash = () => { if (win.isMinimized() || !win.isFocused()) { win.flashFrame(true); win.once('focus', () => win.flashFrame(false)); } };
+    if (!force || win.isMinimized()) return flash();
+    setTimeout(() => {
+      if (!win || win.isDestroyed() || win.isFocused() || win.isMinimized()) return;
+      win.minimize(); win.restore(); win.focus();            // Windows gives a restored window the keyboard and controller
+      flash();
+    }, 300);
   },
   now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout,
 });
