@@ -5,6 +5,7 @@ const { libraryPaths, gameFrom, sortGames } = require('./steam.js');
 
 const STEAM_KEY = 'HKCU\\Software\\Valve\\Steam';
 const LOOK_EVERY = 2000, GIVE_UP = 120000, FORGET = 900000;   // still looks for 15 minutes after giving up
+const OPENS = 30000;                                          // how long Steam gets to open a game by itself after updating it
 const BACK = 3;                                               // looks during which Crate takes the screen back from Steam
 const GONE = 3;                                               // looks in a row; launchers leave short gaps
 const PICTURES = { cover: ['library_600x900.jpg', 'library_capsule.jpg'], hero: ['library_hero.jpg'] };
@@ -73,13 +74,14 @@ function createGames({ fsp, path, readReg, openExternal, send, front, key, now, 
     else if (reg.Running) { w.gone = 0; if (w.state !== 'running') change(w, 'running'); }
     else if (w.state === 'running') { if (++w.gone >= GONE) { stop(); change(w, 'closed'); return front(); } }
     else if (w.update && needs === false && !reg.Updating) {
+      // Steam opens some games by itself now, after a permission prompt if the game has a setup step, and others not
+      // at all. Wait for that before offering Play, and keep looking afterwards: asking twice gives an error in Steam.
       if (known.has(w.id)) known.get(w.id).updateNeeded = false;
-      stop(); change(w, 'updated');
-      return w.back === BACK ? front(true) : undefined;
+      w.update = false; w.since = now(); change(w, 'opening');
+      if (w.back === BACK) { w.back = 0; front(true); }
     } else if (reg.Updating) {
       w.since = now();
-      // Asked to start a game that needs an update, Steam shows an error in its own window, updates, and does not
-      // start the game. So come back to Crate straight away, and let the player press Play when it is ready.
+      // Asked to start a game that needs an update, Steam puts its own window in front, so come back to Crate.
       if (needs) {
         w.update = true;
         if (w.state !== 'updating') change(w, 'updating');
@@ -87,16 +89,21 @@ function createGames({ fsp, path, readReg, openExternal, send, front, key, now, 
       }
     }
     else if (now() - w.since > FORGET) return stop();
-    else if (now() - w.since > GIVE_UP && w.state !== 'failed') change(w, 'failed');
+    else if (w.state === 'opening') { if (now() - w.since > OPENS) change(w, 'updated'); }
+    else if (w.state !== 'updated' && w.state !== 'failed' && now() - w.since > GIVE_UP) change(w, 'failed');
     timer = setTimer(() => look(w), LOOK_EVERY);
   }
   async function play(id) {
     if (typeof id !== 'string' || !known.has(id)) throw new Error('Crate can only start a game from its list');
-    if (watch?.id === id && watch.state !== 'failed') return;
+    const again = watch?.id === id;
+    if (again && !['failed', 'updated'].includes(watch.state)) return;
     stop();
     const w = watch = { id, state: '', since: now(), gone: 0, back: BACK, update: known.get(id).updateNeeded };
     change(w, w.update ? 'updating' : 'starting');
     timer = setTimer(() => look(w), LOOK_EVERY);
+    // Steam may have opened it since the last look.
+    if (again && (await readReg(`${STEAM_KEY}\\Apps\\${id}`).catch(() => null))?.Running) { if (watch === w) change(w, 'running'); return; }
+    if (watch !== w) return;
     try { await openExternal(`steam://rungameid/${id}`); }
     catch (e) { if (watch === w) { stop(); change(w, 'failed'); } throw e; }
   }
