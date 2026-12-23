@@ -34,6 +34,9 @@
 #shell .cs-song i{font-style:normal}#shell .cs-song i.live{color:var(--ink)}
 #shell .cs-hints{display:flex;gap:calc(var(--u)*32);flex:none;color:var(--mute)}
 #shell kbd{font:inherit;font-weight:600;color:var(--ink);margin-right:.5em;padding:.08em .5em;border-radius:.4em;background:var(--soft)}
+#shell .cs-hints span{display:flex;align-items:center}
+#shell kbd.ps,#shell kbd.xbox{display:grid;place-items:center;width:1.6em;height:1.6em;padding:0;border-radius:50%;line-height:1}
+#shell kbd svg{width:.95em;height:.95em;fill:none;stroke:currentColor;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
 #shell .cs-scroll{overflow-y:auto;scrollbar-width:none;min-height:0;flex:1;padding:calc(var(--u)*16) var(--pad) calc(var(--u)*40);scroll-padding:calc(var(--u)*40)}
 #shell .cs-empty{color:var(--mute);margin:calc(var(--u)*40) 0}
 
@@ -78,6 +81,18 @@
 #shell .cs-soon{margin:auto;text-align:center;max-width:calc(var(--u)*1000)}
 #shell .cs-soon>svg{width:calc(var(--u)*120);height:calc(var(--u)*120);color:var(--mute)}
 #shell .cs-soon p{color:var(--mute);margin:calc(var(--u)*20) 0 calc(var(--u)*44);font-size:var(--t2)}
+
+/* games */
+#shell .cs-tile.game{width:calc(var(--u)*234)}
+#shell .cs-tile.game .cs-cv,#shell .cs-games .cs-cv{aspect-ratio:2/3}
+#shell .cs-cv .nm{padding:.6em;text-align:center;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+#shell .cs-game{position:relative;flex:1;min-height:0;display:flex;align-items:flex-end;margin:calc(var(--u)*10) var(--pad) 0;border-radius:calc(var(--u)*24);overflow:hidden;background:var(--soft)}
+#shell .cs-game .hero{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#shell .cs-game .info{position:relative;width:100%;padding:calc(var(--u)*200) calc(var(--u)*60) calc(var(--u)*40);background:linear-gradient(transparent,rgba(14,14,16,.82) 45%,rgba(14,14,16,.94))}
+#shell .cs-game p{margin:calc(var(--u)*10) 0 calc(var(--u)*28);color:var(--mute);font-size:var(--t2)}
+#shell .cs-game p.note{margin:calc(var(--u)*18) 0 0;font-size:var(--t3);min-height:1.35em}
+#shell .cs-game .cs-btn{min-width:calc(var(--u)*260);justify-content:center;background:var(--ink);color:#121214}
+#shell .cs-game .cs-btn.on{box-shadow:0 0 0 max(3px,calc(var(--u)*4)) #121214,0 0 0 max(6px,calc(var(--u)*9)) var(--ink)}
 
 /* quick menu */
 #shell .cs-shade{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:opacity .22s}
