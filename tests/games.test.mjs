@@ -124,3 +124,81 @@ test('games: reads what reg.exe prints', async () => {
   assert.deepEqual(await regReader((f, a, o, cb) => cb(null, out), 'C:\\Windows')('k'), { Installed: 1, Running: 0, Name: 'Apex Legends' });
   assert.deepEqual(await regReader((f, a, o, cb) => cb(new Error('no key'), ''), 'C:\\Windows')('k'), {});
 });
+
+/* ---- the screens ---- */
+import { gameLibrary, playState, playedText, gameScreens } from '../www/js/shell/games.js';
+import { homeSources } from '../www/js/shell/sources.js';
+const G = (id, name, lastPlayed = 0, more) => ({ id: String(id), name, lastPlayed, updateNeeded: false, art: '', hero: '', ...more });
+const settle = () => new Promise(r => setTimeout(r, 5));
+function fakeApi(games, active = null) {
+  const a = { listed: 0, played: [], hear: null, stopped: 0, games, active,
+    list: async () => { a.listed++; if (a.broken) throw new Error('x'); return { steam: a.games !== null, games: a.games || [], active: a.active }; },
+    play: async id => { a.played.push(id); if (a.refuse) throw new Error('no'); }, onState: fn => { a.hear = fn; return () => a.stopped++; } };
+  return a;
+}
+const bridge = { queue: () => [], playLog: () => [], now: () => ({}), recentAlbums: () => [] };
+const homeGames = async lib => (await Promise.all(homeSources(bridge, lib).map(s => s.list()))).flat().filter(t => t.kind === 'game');
+
+test('home: up to 4 games that were played, right after Continue Listening', async () => {
+  const lib = gameLibrary(fakeApi([...Array(6)].map((_, i) => G(i + 1, `G${i + 1}`, 100 - i)).concat(G(9, 'Never'))));
+  assert.deepEqual(await homeGames(lib), []);                // Home never waits for a sleeping drive
+  await settle();
+  assert.deepEqual((await homeGames(lib)).map(t => t.key), ['1', '2', '3', '4']);
+  assert.deepEqual(homeSources(bridge, lib).map(s => s.id).slice(0, 2), ['continue', 'games']);
+  const two = gameLibrary(fakeApi([G(1, 'A', 5), G(2, 'Never')])); await settle();
+  assert.equal((await homeGames(two)).length, 1);
+  assert.deepEqual(await homeGames(gameLibrary(undefined)), []);
+  assert.deepEqual(await homeGames(undefined), []);
+});
+test('library: what the Games screen can be', async () => {
+  const s = async api => { const l = gameLibrary(api); const first = l.status; await settle(); return [first, l.status]; };
+  assert.deepEqual(await s(undefined), ['noapp', 'noapp']);
+  assert.deepEqual(await s(fakeApi(null)), ['loading', 'nosteam']);
+  assert.deepEqual(await s(fakeApi([])), ['loading', 'ready']);
+  const bad = fakeApi([]); bad.broken = true; assert.deepEqual(await s(bad), ['loading', 'error']);
+});
+test('library: a failed refresh keeps the games already shown', async () => {
+  const a = fakeApi([G(1, 'A')]), l = gameLibrary(a); await settle();
+  a.broken = true; await l.refresh();
+  assert.equal(l.status, 'ready'); assert.equal(l.games.length, 1);
+});
+test('play: Play, Starting, Running, Play again', async () => {
+  const a = fakeApi([G(1, 'A'), G(2, 'B')]), l = gameLibrary(a); let told = 0; l.onChange(() => told++); await settle();
+  const text = (g = l.games[0]) => playState(g, l.active).text;
+  assert.equal(text(), 'Play');
+  l.play('1'); assert.equal(text(), 'Starting…'); assert.equal(text(l.games[1]), 'Play');
+  l.play('1'); assert.deepEqual(a.played, ['1']);
+  a.hear({ id: '1', state: 'running' }); assert.equal(text(), 'Running');
+  l.play('1'); assert.deepEqual(a.played, ['1']);
+  const before = a.listed; a.hear({ id: '1', state: 'closed' }); assert.equal(text(), 'Play'); assert.equal(a.listed, before + 1);
+  l.play('1'); a.hear({ id: '1', state: 'failed' });
+  assert.equal(text(), 'Play'); assert.match(playState(l.games[0], l.active).note, /didn't start/);
+  l.play('1'); assert.equal(text(), 'Starting…');
+  assert.ok(told >= 6);
+  l.close(); assert.equal(a.stopped, 1);
+});
+test('play: refused by the app, and still running when the shell opens again', async () => {
+  const a = fakeApi([G(1, 'A')]), l = gameLibrary(a); await settle(); a.refuse = true;
+  l.play('1'); await settle(); assert.match(playState(l.games[0], l.active).note, /didn't start/);
+  const again = gameLibrary(fakeApi([G(1, 'A')], { id: '1', state: 'running' })); await settle();
+  assert.equal(playState(again.games[0], again.active).text, 'Running');
+});
+test('play: says when Steam has to update first', () => assert.match(playState(G(1, 'A', 0, { updateNeeded: true }), null).note, /update/i));
+test('last played, in words', () => {
+  const now = new Date(2026, 11, 22, 9).getTime(), day = 864e5;
+  assert.equal(playedText(0, now), 'Never played');
+  assert.equal(playedText(new Date(2026, 11, 22, 0, 5).getTime(), now), 'Played today');
+  assert.equal(playedText(new Date(2026, 11, 21, 23, 55).getTime(), now), 'Played yesterday');
+  assert.match(playedText(now - 40 * day, now), /^Played .*12/);
+});
+test('screens: names are shown as text, every state has something to select', async () => {
+  const evil = '<b onclick=x>"&', a = fakeApi([G(1, evil, 5, { art: '/a"b' })]), l = gameLibrary(a), ctx = { bridge, games: l, go() {} };
+  const grid = gameScreens.games(ctx); await grid.load();
+  assert.equal(grid.zones().filter(z => z.keys.length).length, 1);          // still loading
+  await settle(); await grid.load();
+  const page = gameScreens.game(ctx, { id: '1' }); await page.load();
+  for (const h of [grid.html() + grid.rows('games', 0, 9), page.html()]) { assert.ok(!h.includes('<b onclick')); assert.ok(h.includes('&lt;b onclick')); }
+  assert.deepEqual(grid.zones().map(z => z.keys), [['1']]);
+  a.games = []; await l.refresh(); await page.load(); assert.equal(page.gone(), true);
+  for (const api of [undefined, fakeApi(null), fakeApi([])]) { const s = gameScreens.games({ ...ctx, games: gameLibrary(api) }); await settle(); await s.load(); assert.equal(s.zones()[0].keys.length, 1); assert.ok(s.html().length > 50); }
+});

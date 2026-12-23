@@ -5,6 +5,7 @@ import { move, restore } from './focus.js';
 import { startControls } from './controls.js';
 import { screens, SECTIONS } from './screens.js';
 import { quickMenu } from './quick.js';
+import { gameLibrary } from './games.js';
 import { esc } from './util.js';
 
 const CHUNK = 100;                       // rows added at a time to long lists
@@ -34,10 +35,11 @@ export function openShell(bridge) {
 
   const ctx = {
     bridge,
+    games: gameLibrary(window.crateGames),
     go(name, arg) {
       closeQuick();
       const next = layerOf($('.cs-main'), screens[name](ctx, arg));
-      stack = name === 'collection' ? [...stack, next] : [next];
+      stack = name === 'collection' || name === 'game' ? [...stack, next] : [next];
       draw(next, true);
     },
     back() {
@@ -220,6 +222,8 @@ export function openShell(bridge) {
   document.documentElement.classList.add('shell-open');
   cleanup.push(
     bridge.onChange(() => { song(); tickers(); if (page()) draw(page()); if (quick) draw(quick); }),
+    ctx.games.onChange(() => { if (page()) draw(page()); }),
+    () => ctx.games.close(),
     startControls(act),
     () => document.removeEventListener('visibilitychange', onVis),
     () => { clearTimeout(clockT); clearTimeout(tintT); clearInterval(progT); },
