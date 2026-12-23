@@ -4,9 +4,10 @@
 @property --cs2 { syntax: '<color>'; inherits: true; initial-value: #2c2f38; }
 @property --cs3 { syntax: '<color>'; inherits: true; initial-value: #45403c; }
 .shell-open .bglayer{animation-play-state:paused}
+/* clip, not just hidden: a hidden box can still be scrolled by scrollIntoView, towards the quick menu parked off the right edge. */
 #shell{--u:min(100vw / 1920,100vh / 1080);--pad:calc(var(--u)*80);--ink:#f3f2ef;--mute:rgba(243,242,239,.68);--soft:rgba(255,255,255,.1);
   --t1:max(30px,calc(var(--u)*52));--t2:max(20px,calc(var(--u)*30));--t3:max(18px,calc(var(--u)*24));
-  color-scheme:dark;position:fixed;inset:0;z-index:25;overflow:hidden;background:#0e0e10;color:var(--ink);font-size:var(--t3);line-height:1.35;user-select:none;-webkit-user-select:none;
+  color-scheme:dark;position:fixed;inset:0;z-index:25;overflow:hidden;overflow:clip;background:#0e0e10;color:var(--ink);font-size:var(--t3);line-height:1.35;user-select:none;-webkit-user-select:none;
   -webkit-app-region:no-drag;transition:--cs1 .6s,--cs2 .6s,--cs3 .6s}
 #shell.nomouse{cursor:none}
 #shell button{outline:none;color:inherit}
@@ -48,7 +49,7 @@
 #shell .cs-tile.continue{width:calc(var(--u)*500)}
 #shell .cs-tile .cs-cv{transition:transform .18s;transform-origin:50% 100%}
 #shell .cs-tile.on .cs-cv{transform:scale(1.05)}
-#shell .cs-tile.section .cs-cv svg{width:38%;height:38%}
+#shell .cs-tile .cs-cv svg{width:38%;height:38%}
 #shell .cs-tile .cap{display:block;margin-top:calc(var(--u)*24)}
 #shell .cs-tile .cap small{opacity:0}
 #shell .cs-tile.on .cap small,#shell .cs-tile.continue .cap small{opacity:1}
