@@ -5,14 +5,15 @@ const { libraryPaths, gameFrom, sortGames } = require('./steam.js');
 
 const STEAM_KEY = 'HKCU\\Software\\Valve\\Steam';
 const LOOK_EVERY = 2000, GIVE_UP = 120000, FORGET = 900000;   // still looks for 15 minutes after giving up
+const BACK = 3;                                               // looks during which Crate takes the screen back from Steam
 const GONE = 3;                                               // looks in a row; launchers leave short gaps
 const PICTURES = { cover: ['library_600x900.jpg', 'library_capsule.jpg'], hero: ['library_hero.jpg'] };
 
 // Everything from outside comes in here, so it can be tested without Steam:
-//   readReg(key) -> { name: value }   send({ id, state }) tells the page   front() brings Crate's window forward
+//   readReg(key) -> { name: value }   send({ id, state }) tells the page   front(force) brings Crate's window forward
 //   key: a secret made at each start, so a website can't ask Crate's local address which games are installed
 function createGames({ fsp, path, readReg, openExternal, send, front, key, now, setTimer, clearTimer }) {
-  let known = new Map(), art = new Map(), watch = null, timer = null;
+  let known = new Map(), files = new Map(), art = new Map(), watch = null, timer = null;
 
   async function pictures(dir) {
     const ls = d => fsp.readdir(d, { withFileTypes: true }).catch(() => []);
@@ -38,7 +39,8 @@ function createGames({ fsp, path, readReg, openExternal, send, front, key, now, 
       let names; try { names = await fsp.readdir(dir, { withFileTypes: true }); } catch { return []; }   // that drive isn't there
       read++;
       return Promise.all(names.filter(e => /^appmanifest_\d+\.acf$/i.test(e.name)).map(async e => {
-        const text = await fsp.readFile(path.join(dir, e.name), 'utf8').catch(() => '');
+        const file = path.join(dir, e.name), text = await fsp.readFile(file, 'utf8').catch(() => '');
+        files.set(e.name.match(/\d+/)[0], file);
         // Half a file: Steam is writing it right now, so go by what it said last time.
         return /"StateFlags"/.test(text) ? gameFrom(text) : known.get(e.name.match(/\d+/)[0]) || null;
       }));
@@ -57,15 +59,33 @@ function createGames({ fsp, path, readReg, openExternal, send, front, key, now, 
     return root === 'game-art' && k === key && !rest.length && art.get(id)?.get(kind) || null;
   }
 
+  // true, false, or undefined when Steam's file can't be read right now.
+  async function needsUpdate(id) {
+    return gameFrom(await fsp.readFile(files.get(id), 'utf8').catch(() => ''))?.updateNeeded;
+  }
   function stop() { clearTimer(timer); timer = null; watch = null; }
   function change(w, state) { w.state = state; send({ id: w.id, state }); }
   async function look(w) {
     const reg = await readReg(`${STEAM_KEY}\\Apps\\${w.id}`).catch(() => null);
+    const needs = w.update || reg?.Updating ? await needsUpdate(w.id) : false;
     if (watch !== w) return;                                 // another game was started meanwhile
     if (!reg) {}                                             // the read failed, which says nothing about the game
     else if (reg.Running) { w.gone = 0; if (w.state !== 'running') change(w, 'running'); }
     else if (w.state === 'running') { if (++w.gone >= GONE) { stop(); change(w, 'closed'); return front(); } }
-    else if (reg.Updating) w.since = now();
+    else if (w.update && needs === false && !reg.Updating) {
+      if (known.has(w.id)) known.get(w.id).updateNeeded = false;
+      stop(); change(w, 'updated');
+      return w.back === BACK ? front(true) : undefined;
+    } else if (reg.Updating) {
+      w.since = now();
+      // Asked to start a game that needs an update, Steam shows an error in its own window, updates, and does not
+      // start the game. So come back to Crate straight away, and let the player press Play when it is ready.
+      if (needs) {
+        w.update = true;
+        if (w.state !== 'updating') change(w, 'updating');
+        if (w.back) { w.back--; front(true); }
+      }
+    }
     else if (now() - w.since > FORGET) return stop();
     else if (now() - w.since > GIVE_UP && w.state !== 'failed') change(w, 'failed');
     timer = setTimer(() => look(w), LOOK_EVERY);
@@ -74,8 +94,8 @@ function createGames({ fsp, path, readReg, openExternal, send, front, key, now, 
     if (typeof id !== 'string' || !known.has(id)) throw new Error('Crate can only start a game from its list');
     if (watch?.id === id && watch.state !== 'failed') return;
     stop();
-    const w = watch = { id, state: '', since: now(), gone: 0 };
-    change(w, 'starting');
+    const w = watch = { id, state: '', since: now(), gone: 0, back: BACK, update: known.get(id).updateNeeded };
+    change(w, w.update ? 'updating' : 'starting');
     timer = setTimer(() => look(w), LOOK_EVERY);
     try { await openExternal(`steam://rungameid/${id}`); }
     catch (e) { if (watch === w) { stop(); change(w, 'failed'); } throw e; }

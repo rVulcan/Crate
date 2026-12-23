@@ -11,7 +11,7 @@ export function gameLibrary(api) {
   let reading = null, again = false, later = 0;
   const lib = {
     status: api ? 'loading' : 'noapp',   // loading, ready, nosteam, error, noapp
-    games: [], active: null,             // active: { id, state } of the game that is starting, running or failed to start
+    games: [], active: null,             // active: { id, state }: starting, running, updating, updated or failed
     onChange(fn) { told.add(fn); return () => told.delete(fn); },
     refresh() {
       if (!api) return;
@@ -25,26 +25,33 @@ export function gameLibrary(api) {
     },
     play(id) {
       if (busy(lib.active, id)) return;
-      lib.active = { id, state: 'starting' }; tell();
+      const update = lib.games.find(g => g.id === id)?.updateNeeded && !(lib.active?.id === id && lib.active.state === 'updated');
+      lib.active = { id, state: update ? 'updating' : 'starting' }; tell();
       api.play(id).catch(() => { if (lib.active?.id === id) { lib.active = { id, state: 'failed' }; tell(); } });
     },
     close() { clearTimeout(later); stop(); },
   };
   const stop = api ? api.onState(s => {
       lib.active = s.state === 'closed' ? null : s; tell();
-      if (s.state !== 'closed') return;                      // "last played" has changed; Steam may write it a little later
+      if (s.state !== 'closed' && s.state !== 'updated') return;                      // "last played" has changed; Steam may write it a little later
       lib.refresh(); clearTimeout(later); later = setTimeout(lib.refresh, 5000);
     }) : () => {};
   lib.refresh();
   return lib;
 }
-const busy = (active, id) => active?.id === id && active.state !== 'failed';
+const busy = (active, id) => active?.id === id && active.state !== 'failed' && active.state !== 'updated';
 
 // What the one button on a game's page says.
 export function playState(game, active) {
-  if (busy(active, game.id)) return active.state === 'running' ? { text: 'Running', note: '' } : { text: 'Starting…', note: 'Steam is starting the game.' };
-  if (active?.id === game.id) return { text: 'Play', note: "The game didn't start. Steam may need your attention." };
-  return { text: 'Play', note: game.updateNeeded ? 'Steam has to update this game before it starts.' : '' };
+  if (busy(active, game.id)) return {
+    running: { text: 'Running', note: '' },
+    updating: { text: 'Updating…', note: 'Steam is updating the game. You can keep using Crate.' },
+  }[active.state] || { text: 'Starting…', note: 'Steam is starting the game.' };
+  const mine = active?.id === game.id && active.state;
+  if (mine === 'updated') return { text: 'Play', note: 'Update finished. Ready to play.' };
+  if (game.updateNeeded) return { text: 'Update', note: mine ? "The update didn't start. Steam may need your attention." : 'This game needs an update before you can play.' };
+  if (mine) return { text: 'Play', note: "The game didn't start. Steam may need your attention." };
+  return { text: 'Play', note: '' };
 }
 export function playedText(ms, now = Date.now()) {
   if (!ms) return 'Never played';
