@@ -5,6 +5,7 @@ import { move, restore } from './focus.js';
 import { startControls } from './controls.js';
 import { screens, SECTIONS } from './screens.js';
 import { quickMenu } from './quick.js';
+import { gameLibrary } from './games.js';
 import { esc } from './util.js';
 
 const CHUNK = 100;                       // rows added at a time to long lists
@@ -34,10 +35,11 @@ export function openShell(bridge) {
 
   const ctx = {
     bridge,
+    games: gameLibrary(window.crateGames),
     go(name, arg) {
       closeQuick();
       const next = layerOf($('.cs-main'), screens[name](ctx, arg));
-      stack = name === 'collection' ? [...stack, next] : [next];
+      stack = name === 'collection' || name === 'game' ? [...stack, next] : [next];
       draw(next, true);
     },
     back() {
@@ -77,6 +79,7 @@ export function openShell(bridge) {
       l.sig = sig;
       const scroll = entering ? 0 : l.el.querySelector('.cs-scroll')?.scrollTop || 0;
       const had = entering ? 0 : l.el.querySelector('[data-list]')?.childElementCount || 0, before = entering ? null : l.pos && { ...l.pos, key: l.places.at[l.pos.zone]?.key };
+      const row = entering ? null : l.el.querySelector('.cs-tiles'), left = row && row.scrollLeft - (row.children[before?.index]?.offsetLeft || 0);
       l.el.innerHTML = l.screen.html();
       if (entering && !calm.matches) l.el.firstElementChild?.parentElement.animate([{ opacity: 0 }, { opacity: 1 }], 180);
       for (const box of l.el.querySelectorAll('[data-list]')) fill(l, box.dataset.list, Math.max(CHUNK, had));
@@ -93,7 +96,9 @@ export function openShell(bridge) {
       const box = l.el.querySelector('.cs-scroll'); if (box) box.scrollTop = scroll;
       // Same item as before: leave the scroll position alone, it may have been moved with the mouse.
       const same = before && before.zone === zone.id && before.key === zone.keys[index];
-      if (l === layer()) focusAt(l, l.pos, true, same);
+      if (l === layer()) focusAt(l, l.pos, true, same && (row || before.index === index));
+      // Home's row: the focused tile stays where it was on screen, even when tiles were added before it.
+      const tile = same && row && l.el.querySelector('.cs-tiles').children[index]; if (tile) l.el.querySelector('.cs-tiles').scrollLeft = left + tile.offsetLeft;
     }
     l.screen.patch?.(l.el);
     if (l !== quick) for (const b of root.querySelectorAll('[data-go]')) b.classList.toggle('sel', b.dataset.go === l.screen.section);
@@ -220,6 +225,8 @@ export function openShell(bridge) {
   document.documentElement.classList.add('shell-open');
   cleanup.push(
     bridge.onChange(() => { song(); tickers(); if (page()) draw(page()); if (quick) draw(quick); }),
+    ctx.games.onChange(() => { if (page()) draw(page()); }),
+    () => ctx.games.close(),
     startControls(act),
     () => document.removeEventListener('visibilitychange', onVis),
     () => { clearTimeout(clockT); clearTimeout(tintT); clearInterval(progT); },

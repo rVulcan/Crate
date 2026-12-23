@@ -1,5 +1,6 @@
-// What the home screen shows. Each source has list() -> tiles and open(tile, ctx), so stage 2 can add a
-// Steam library as one more source without changing the home screen.
+import { gameSource } from './games.js';
+// What the home screen shows. Each source has list() -> tiles and open(tile, ctx), so another one can be added
+// without changing the home screen.
 // Tile: { key, title, sub, art, kind }   ctx: { bridge, go(name, arg), openQuick() }
 const MAX_ALBUMS = 8;
 const keyOf = t => `${t.provider}:${t.id}`;
@@ -38,10 +39,10 @@ const albumSource = bridge => ({
   async list() { return bridge.recentAlbums().slice(0, MAX_ALBUMS).map(a => ({ key: a.id, kind: 'album', title: a.name, sub: a.by || '', art: a.art || a.thumb })); },
   open(tile, ctx) { ctx.go('collection', { kind: 'albums', id: tile.key }); },
 });
-const SECTIONS = [['games', 'Games', 'Coming in stage 2'], ['music', 'Music', 'Albums, playlists and queue'], ['web', 'Web', 'Coming in stage 3'], ['settings', 'Settings', 'Coming in stage 3']];
+const SECTIONS = [['games', 'Games', 'Your Steam library'], ['music', 'Music', 'Albums, playlists and queue'], ['web', 'Web', 'Coming in stage 3'], ['settings', 'Settings', 'Coming in stage 3']];
 const sectionSource = () => ({
   id: 'sections',
   async list() { return SECTIONS.map(([key, title, sub]) => ({ key, kind: 'section', title, sub })); },
   open(tile, ctx) { ctx.go(tile.key); },
 });
-export const homeSources = bridge => [continueSource(bridge), albumSource(bridge), sectionSource()];
+export const homeSources = (bridge, games) => [continueSource(bridge), gameSource(games), albumSource(bridge), sectionSource()];

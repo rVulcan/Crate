@@ -35,6 +35,18 @@ if (top) {
       loopback: process.platform === 'win32',
     });
   } catch (e) { console.warn('Crate window controls unavailable', e); }
+  // Installed Steam games, for console mode (Windows only).
+  if (process.platform === 'win32') try {
+    contextBridge.exposeInMainWorld('crateGames', {
+      list: () => ipcRenderer.invoke('crate:games:list'),
+      play: id => ipcRenderer.invoke('crate:games:play', id),
+      onState: fn => {
+        const hear = (e, state) => fn(state);
+        ipcRenderer.on('crate:games:state', hear);
+        return () => { ipcRenderer.removeListener('crate:games:state', hear); };
+      },
+    });
+  } catch (e) { console.warn('Crate games unavailable', e); }
   // Your own music files: chosen in Windows' file dialog; only those paths can be read or written.
   try {
     contextBridge.exposeInMainWorld('crateFiles', {

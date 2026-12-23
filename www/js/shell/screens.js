@@ -8,6 +8,7 @@
 //   rows(zone, from, to)   only for long lists: the shell adds rows as focus gets near them
 //   gone()    true when what it shows no longer exists
 import { homeSources } from './sources.js';
+import { gameScreens } from './games.js';
 import { esc, fmt, keyOf, cover, at, ICON } from './util.js';
 
 const COLS = 6;
@@ -17,7 +18,7 @@ const trackRow = (t, zone, i, on) => `<button class="cs-row${on ? ' cur' : ''}" 
   <span class="t"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></span><span class="dur">${t.duration ? fmt(t.duration) : ''}</span></button>`;
 
 function home(ctx) {
-  const sources = homeSources(ctx.bridge);
+  const sources = homeSources(ctx.bridge, ctx.games);
   let tiles = [];
   const greeting = () => { const h = new Date().getHours(); return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
   return {
@@ -94,7 +95,7 @@ const placeholder = (id, title, text) => ctx => ({
 export const SECTIONS = [['home', 'Home'], ['games', 'Games'], ['music', 'Music'], ['web', 'Web'], ['settings', 'Settings']];
 export const screens = {
   home, music, collection,
-  games: placeholder('games', 'Coming in stage 2', 'Your Steam library and other games will show up here.'),
+  ...gameScreens,
   web: placeholder('web', 'Web', 'A browser tile is planned for stage 3.'),
   settings: placeholder('settings', 'Settings', "Console settings are planned for stage 3. Leave console mode to change Crate's settings."),
 };
