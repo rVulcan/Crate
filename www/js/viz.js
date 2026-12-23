@@ -4,7 +4,7 @@
 // Android and the web it follows a gentle made-up beat while a song plays.
 // Styles: glow, rings, bars, horizon, orb, nebula.
 // It draws at most 30 times a second, and stops after a short fade when the music pauses.
-import { frameDue, fadeLevel } from './viz-timing.js';
+import { frameDue, frameMark, fadeLevel } from './viz-timing.js';
 const root = document.documentElement;
 const KEY = 'crate.viz';
 export const STYLES = [['glow', 'Glow'], ['rings', 'Rings'], ['bars', 'Bars'], ['horizon', 'Horizon'], ['orb', 'Orb'], ['nebula', 'Nebula']];
@@ -16,7 +16,7 @@ let analyser = null, stream = null, actx = null, asking = false;
 const data = new Uint8Array(512);
 let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0, lastStyle = '';
 const sparks = [];
-let clock = 0, lastFrame = 0;   // clock: animation time, which stands still while stopped
+let clock = 0, lastFrame = 0, mark = 0;   // clock: animation time, which stands still while stopped
 
 export const canHear = () => !!window.crateWin?.loopback;
 
@@ -284,7 +284,8 @@ function halt() { cancelAnimationFrame(raf); raf = 0; }
 function frame(now) {
   raf = 0;
   if (!active || covered || !g) return;
-  if (document.hidden || !frameDue(now, lastFrame)) return kick();
+  if (document.hidden || !frameDue(now, mark)) return kick();
+  mark = frameMark(now, mark);
   const level = fadeLevel(now, pausedAt), dt = Math.min(64, Math.max(1, now - lastFrame)); lastFrame = now;
   if (now - colAt > 250 || !level) { colAt = now; readColors(); }
   // Nebula is made of trails, so a still picture needs a few passes to build them up.
