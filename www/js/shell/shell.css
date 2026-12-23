@@ -34,6 +34,9 @@
 #shell .cs-song i{font-style:normal}#shell .cs-song i.live{color:var(--ink)}
 #shell .cs-hints{display:flex;gap:calc(var(--u)*32);flex:none;color:var(--mute)}
 #shell kbd{font:inherit;font-weight:600;color:var(--ink);margin-right:.5em;padding:.08em .5em;border-radius:.4em;background:var(--soft)}
+#shell .cs-hints span{display:flex;align-items:center}
+#shell kbd.ps,#shell kbd.xbox{display:grid;place-items:center;width:1.6em;height:1.6em;padding:0;border-radius:50%;line-height:1}
+#shell kbd svg{width:.95em;height:.95em;fill:none;stroke:currentColor;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
 #shell .cs-scroll{overflow-y:auto;scrollbar-width:none;min-height:0;flex:1;padding:calc(var(--u)*16) var(--pad) calc(var(--u)*40);scroll-padding:calc(var(--u)*40)}
 #shell .cs-empty{color:var(--mute);margin:calc(var(--u)*40) 0}
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { frameDue, frameMark, fadeLevel } from '../www/js/viz-timing.js';
 import { move, restore } from '../www/js/shell/focus.js';
-import { stickDir, padActions, createRepeater } from '../www/js/shell/input.js';
+import { stickDir, padActions, padKind, createRepeater } from '../www/js/shell/input.js';
 import { resumeIndex, homeSources } from '../www/js/shell/sources.js';
 
 /* ---- visualizer timing ---- */
@@ -24,6 +24,14 @@ test('visualizer: fades out, then stops', () => {
   assert.equal(fadeLevel(1400, 1000), 0.5);
   assert.equal(fadeLevel(1800, 1000), 0);
   assert.equal(fadeLevel(990, 1000), 1);
+});
+
+/* ---- button prompts ---- */
+test('prompts: PlayStation only when the controller registers as one', () => {
+  const kind = id => padKind({ id });
+  for (const id of ['DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)', 'Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)',
+    '054c-0ce6-DualSense Wireless Controller', 'Razer Raiju V3 Pro (Vendor: 1532 Product: 1026)', 'PLAYSTATION(R)3 Controller']) assert.equal(kind(id), 'ps', id);
+  for (const id of ['Xbox 360 Controller (XInput STANDARD GAMEPAD)', 'xinput', 'Razer Raiju (XInput STANDARD GAMEPAD)', 'Razer Wolverine (Vendor: 1532 Product: 0a14)', '', undefined]) assert.equal(kind(id), 'xbox', String(id));
 });
 
 /* ---- focus ---- */
