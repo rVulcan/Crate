@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { parseVdf, libraryPaths, gameFrom, sortGames } = require('../electron/steam.js');
@@ -39,8 +41,8 @@ const STEAM = 'C:\\Steam', LIB = `${STEAM}\\steamapps`, ART = `${STEAM}\\appcach
 function setup({ files, steam = 'C:/Steam', noOpen } = {}) {
   files ??= { [`${LIB}\\libraryfolders.vdf`]: FOLDERS.replace('C:\\\\Program Files (x86)\\\\Steam', 'C:\\\\Steam'), [`${LIB}\\appmanifest_570.acf`]: manifest(570, 'Dota 2', 4, 50), [`${LIB}\\appmanifest_10.acf`]: manifest(10, 'CS', 6),
     [`${ART}\\570\\library_600x900.jpg`]: 'cover', [`${ART}\\570\\abc\\library_hero.jpg`]: 'hero', [`${ART}\\570\\library_hero_blur.jpg`]: 'blur' };
-  const t = { opened: [], sent: [], front: 0, now: 0, timer: null, reg: { Running: 0, Updating: 0 }, asked: 0 };
-  const low = Object.fromEntries(Object.entries(files).map(([k, v]) => [k.toLowerCase(), [k, v]]));
+  const t = { opened: [], sent: [], front: 0, now: 0, timer: null, reg: { Running: 0, Updating: 0 }, regs: {}, hold: null, files };
+  const low = t.low = Object.fromEntries(Object.entries(files).map(([k, v]) => [k.toLowerCase(), [k, v]]));
   const fail = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   const fsp = {
     async readFile(f) { return (low[f.toLowerCase()] || fail())[1]; },
@@ -53,7 +55,13 @@ function setup({ files, steam = 'C:/Steam', noOpen } = {}) {
   };
   t.games = createGames({
     fsp, path: path.win32, key: 'KEY',
-    readReg: async key => { t.asked++; if (key.endsWith('\\Steam')) return steam ? { SteamPath: steam } : {}; return t.reg; },
+    readReg: async key => {
+      if (t.regFails) throw new Error('timed out');
+      if (key === 'HKCU\\Software\\Valve\\Steam') return steam ? { SteamPath: steam } : {};
+      const id = key.match(/^HKCU\\Software\\Valve\\Steam\\Apps\\(\d+)$/)[1];
+      if (t.hold) await t.hold;
+      return { ...(t.regs[id] || t.reg) };
+    },
     openExternal: async u => { if (noOpen) throw new Error('no handler'); t.opened.push(u); }, send: s => t.sent.push(s), front: () => t.front++,
     now: () => t.now, setTimer: fn => (t.timer = fn), clearTimer: () => { t.timer = null; },
   });
@@ -92,7 +100,7 @@ test('games: starting, running, closed, once each, then stops looking', async ()
   const t = setup(); await t.games.list(); await t.games.play('570');
   await t.tick(); await t.tick(); t.reg.Running = 1; await t.tick(); await t.tick();
   assert.equal((await t.games.list()).active.state, 'running');
-  t.reg.Running = 0; await t.tick();
+  t.reg.Running = 0; for (let i = 0; i < 3; i++) await t.tick();
   assert.deepEqual(t.states(), ['570 starting', '570 running', '570 closed']);
   assert.equal(t.front, 1);
   assert.equal(t.timer, null);
@@ -106,12 +114,40 @@ test('games: gives up after 2 minutes, but not while Steam is updating the game'
   assert.deepEqual(t.states(), ['570 starting']);
   await t.tick(); await t.tick();
   assert.deepEqual(t.states(), ['570 starting', '570 failed']);
-  assert.equal(t.timer, null); assert.equal(t.front, 0);
+  assert.equal(t.front, 0);
 });
 test('games: starting another game stops watching the first', async () => {
-  const t = setup(); await t.games.list(); await t.games.play('570'); await t.games.play('10');
-  t.reg.Running = 1; await t.tick(); t.reg.Running = 0; await t.tick();
-  assert.deepEqual(t.states(), ['570 starting', '10 starting', '10 running', '10 closed']);
+  const t = setup(); await t.games.list(); await t.games.play('570');
+  t.regs = { 570: { Running: 1 }, 10: { Running: 0 } };
+  let go; t.hold = new Promise(r => (go = r));
+  const pending = t.tick();                                  // still reading game 570...
+  await t.games.play('10'); go(); t.hold = null; await pending;
+  assert.deepEqual(t.states(), ['570 starting', '10 starting']);
+  t.regs[10].Running = 1; await t.tick();
+  assert.deepEqual(t.states(), ['570 starting', '10 starting', '10 running']);
+});
+test('games: a failed read or a short gap does not count as closed', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('570');
+  t.reg.Running = 1; await t.tick();
+  t.regFails = true; for (let i = 0; i < 10; i++) await t.tick();
+  t.regFails = false; t.reg.Running = 0; await t.tick(); await t.tick();
+  t.reg.Running = 1; await t.tick(); t.reg.Running = 0; await t.tick(); await t.tick();   // a launcher handing over
+  assert.deepEqual(t.states(), ['570 starting', '570 running']); assert.equal(t.front, 0);
+  await t.tick(); assert.equal(t.states().at(-1), '570 closed'); assert.equal(t.front, 1);
+});
+test('games: a slow start is still noticed after giving up, and Play works meanwhile', async () => {
+  const t = setup(); await t.games.list(); await t.games.play('570');
+  await t.tick(121000); assert.equal(t.states().at(-1), '570 failed');
+  t.reg.Running = 1; await t.tick(); assert.equal(t.states().at(-1), '570 running');
+  const u = setup(); await u.games.list(); await u.games.play('570'); await u.tick(121000); await u.games.play('570');
+  assert.equal(u.opened.length, 2);
+  await u.tick(121000); await u.tick(16 * 60000); assert.equal(u.timer, null);            // not for ever
+});
+test('games: a failed registry read is an error, not "no Steam"', async () => { const t = setup(); t.regFails = true; await assert.rejects(t.games.list()); });
+test('games: a file Steam is rewriting keeps its game; an uninstalled one goes', async () => {
+  const t = setup(); await t.games.list(); const file = `${LIB}\\appmanifest_570.acf`.toLowerCase();
+  t.low[file][1] = '"AppState"\n{\n\t"appid"'; assert.equal((await t.games.list()).games.length, 2);
+  t.low[file][1] = manifest(570, 'Dota 2', 1042); assert.equal((await t.games.list()).games.length, 1);
 });
 test('games: Steam cannot be opened', async () => {
   const t = setup({ noOpen: true }); await t.games.list();
@@ -122,7 +158,63 @@ test('games: Steam cannot be opened', async () => {
 test('games: reads what reg.exe prints', async () => {
   const out = '\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\\Apps\\1172470\r\n    Installed    REG_DWORD    0x1\r\n    Running    REG_DWORD    0x0\r\n    Name    REG_SZ    Apex Legends\r\n\r\n';
   assert.deepEqual(await regReader((f, a, o, cb) => cb(null, out), 'C:\\Windows')('k'), { Installed: 1, Running: 0, Name: 'Apex Legends' });
-  assert.deepEqual(await regReader((f, a, o, cb) => cb(new Error('no key'), ''), 'C:\\Windows')('k'), {});
+  assert.deepEqual(await regReader((f, a, o, cb) => cb(Object.assign(new Error('no key'), { code: 1 }), ''), 'C:\\Windows')('k'), {});
+  await assert.rejects(regReader((f, a, o, cb) => cb(Object.assign(new Error('timed out'), { code: null, killed: true }), ''), 'C:\\Windows')('k'));
+});
+
+/* ---- the app window's own rules (electron/main.js) ---- */
+async function app() {
+  const t = { opened: [], sent: [], ipc: {}, on: {}, did: [], url: 'http://127.0.0.1:43117/' };
+  class BrowserWindow {
+    static fromWebContents() { return t.win; }
+    constructor() { t.win = this; t.min = false; t.focused = false; }
+    webContents = { setWindowOpenHandler: f => (t.open = f), on: (n, f) => (t.on[n] = f), send: (...a) => t.sent.push(a), getURL: () => t.url };
+    loadURL() {} isDestroyed() { return false; } isFullScreen() { return false; } setFullScreen() {} isMinimized() { return t.min; } once() {}
+    restore() { t.did.push('restore'); } show() { t.did.push('show'); } focus() { t.did.push('focus'); } isFocused() { return t.focused; } flashFrame(on) { t.did.push('flash ' + on); }
+  }
+  const electron = { BrowserWindow, app: { commandLine: { appendSwitch() {} }, userAgentFallback: '', requestSingleInstanceLock: () => true, on() {}, quit() {}, whenReady: () => Promise.resolve() },
+    ipcMain: { on: (n, f) => (t.ipc[n] = f), handle: (n, f) => (t.ipc[n] = f) }, shell: { openExternal: u => t.opened.push(u) }, desktopCapturer: {}, dialog: {},
+    session: { defaultSession: { setDisplayMediaRequestHandler() {}, setPermissionRequestHandler: f => (t.permission = f) } } };
+  const http = { createServer: h => { t.http = h; return { once() {}, listen: (p, a, cb) => cb() }; } };
+  const fs = { promises: {}, readFile: (f, cb) => { t.file = f; cb(null, 'data'); } };
+  const own = { './games.js': { createGames: d => { t.deps = d; return { list: async () => 'list', play: async id => 'play ' + id, artFile: a => a === '/game-art/K/1/cover' ? 'C:\\art.jpg' : null }; }, regReader() {} } };
+  vm.runInNewContext(readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'), { require: m => own[m] || { electron, http, fs, path: path.win32 }[m] || require(m), console: { log() {}, error() {} }, process: { env: {} }, URL, Buffer, setTimeout, clearTimeout, __dirname: 'C:\\app\\electron' });
+  await new Promise(r => setTimeout(r, 10));
+  t.get = url => { const r = {}; t.file = null; t.http({ url }, { writeHead: (c, h) => { r.code = c; r.type = h?.['Content-Type']; }, end() {} }); return { ...r, file: t.file }; };
+  return t;
+}
+const frame = (url, parent = null) => ({ senderFrame: { url, parent } });
+test("app: only Crate's own page may list or start games", async () => {
+  const t = await app(), play = e => t.ipc['crate:games:play'](e, '1'), list = e => t.ipc['crate:games:list'](e);
+  assert.equal(await play(frame('http://127.0.0.1:43117/?shell=1')), 'play 1'); assert.equal(await list(frame('http://127.0.0.1:43117/')), 'list');
+  for (const e of [frame('https://accounts.spotify.com/'), frame('http://127.0.0.1:43117/', {}), frame('http://127.0.0.1:431179/'), frame('http://127.0.0.1:43117.evil.com/'), { senderFrame: null }]) { await assert.rejects(play(e)); await assert.rejects(list(e)); }
+});
+test('app: a page can open web links, never other programs', async () => {
+  const t = await app();
+  for (const url of ['steam://rungameid/570', 'file:///C:/x.exe', 'ms-settings:', 'javascript:1', 'nonsense']) assert.equal(t.open({ url }).action, 'deny');
+  assert.deepEqual(t.opened, []);
+  t.open({ url: 'https://github.com/' }); assert.deepEqual(t.opened, ['https://github.com/']);
+  const may = p => { let r; t.permission(null, p, x => (r = x)); return r; };
+  assert.equal(may('openExternal'), false); assert.equal(may('mediaKeySystem'), true); assert.equal(may('display-capture'), true);
+});
+test('app: game news goes only to Crate, not to a sign-in page', async () => {
+  const t = await app(); t.deps.send({ id: '1', state: 'running' }); assert.equal(t.sent.length, 1);
+  t.url = 'https://accounts.spotify.com/'; t.deps.send({ id: '1', state: 'closed' }); assert.equal(t.sent.length, 1);
+});
+test('app: comes back only in console mode, and does not pop up when minimised', async () => {
+  const t = await app(), did = () => t.did.splice(0);
+  t.deps.front(); assert.deepEqual(did(), []);
+  t.ipc['crate:win']({}, 'full'); t.deps.front(); assert.deepEqual(did(), ['show', 'focus', 'flash true']);
+  t.focused = true; t.deps.front(); assert.deepEqual(did(), ['show', 'focus']);
+  t.min = true; t.deps.front(); assert.deepEqual(did(), ['flash true']); t.min = false;
+  t.on['did-navigate'](); t.deps.front(); assert.deepEqual(did(), []);      // reloaded: normal Crate is showing
+});
+test('app: the local server gives art and its own files, nothing else', async () => {
+  const t = await app();
+  assert.deepEqual(t.get('/game-art/K/1/cover'), { code: 200, type: 'image/jpeg', file: 'C:\\art.jpg' });
+  assert.equal(t.get('/game-art/NO/1/cover').code, 404); assert.equal(t.get('/game-art/NO/1/cover').file, null);
+  assert.deepEqual(t.get('/'), { code: 200, type: 'text/html; charset=utf-8', file: 'C:\\app\\www\\index.html' });
+  assert.equal(t.get('/..%5c..%5csecret.txt').code, 404);
 });
 
 /* ---- the screens ---- */

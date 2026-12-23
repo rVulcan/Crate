@@ -61,11 +61,12 @@ function createWindow(port) {
     // preload runs in Spotify's player frame too (nodeIntegrationInSubFrames only means "run preload in sub-frames" here; Node stays off)
     webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'), nodeIntegrationInSubFrames: true },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   // Ctrl+Shift+I opens developer tools, handy for seeing why Spotify refuses playback.
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.control && input.shift && input.key.toLowerCase() === 'i') win.webContents.toggleDevTools();
   });
+  win.webContents.on('did-navigate', () => { consoleOpen = false; });   // reloaded, or on a sign-in page
   home = `http://127.0.0.1:${port}/`;
   win.loadURL(home);
 }
@@ -131,13 +132,12 @@ ipcMain.on('crate:files:forget', (e, p) => { if (allowedSet().delete(p)) saveAll
 const games = createGames({
   fsp: fs.promises, path, readReg: regReader(execFile, process.env.SystemRoot || 'C:\\Windows'), key: crypto.randomBytes(16).toString('hex'),
   openExternal: url => shell.openExternal(url),
-  send: state => { if (win && !win.isDestroyed()) win.webContents.send('crate:games:state', state); },
+  send: state => { if (win && !win.isDestroyed() && win.webContents.getURL().startsWith(home)) win.webContents.send('crate:games:state', state); },
   // The game closed: show console mode again. Windows may only allow the taskbar button to flash.
   front() {
     if (!consoleOpen || !win || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
-    if (!win.isFocused()) { win.flashFrame(true); win.once('focus', () => win.flashFrame(false)); }
+    if (!win.isMinimized()) { win.show(); win.focus(); }     // minimised on purpose: don't pop up
+    if (win.isMinimized() || !win.isFocused()) { win.flashFrame(true); win.once('focus', () => win.flashFrame(false)); }
   },
   now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout,
 });
@@ -148,6 +148,8 @@ ipcMain.handle('crate:games:play', async (e, id) => { ownPage(e); return games.p
 // Visualizer: lets Crate listen to what the PC is playing (system audio loopback). The audio is only
 // measured for the animation; the screen picture that comes with the request is dropped straight away.
 function allowLoopback() {
+  // Everything as before, except that no page may start another program on this PC (steam:, ms-settings: ...).
+  session.defaultSession.setPermissionRequestHandler((contents, permission, done) => done(permission !== 'openExternal'));
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     desktopCapturer.getSources({ types: ['screen'] })
       .then(sources => callback(sources[0] ? { video: sources[0], audio: 'loopback' } : {}))

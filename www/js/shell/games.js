@@ -8,7 +8,7 @@ const COLS = 6, MAX_HOME = 4;
 // screens draw what is known and are told when it changes.
 export function gameLibrary(api) {
   const told = new Set(), tell = () => told.forEach(fn => fn());
-  let reading = null, again = false;
+  let reading = null, again = false, later = 0;
   const lib = {
     status: api ? 'loading' : 'noapp',   // loading, ready, nosteam, error, noapp
     games: [], active: null,             // active: { id, state } of the game that is starting, running or failed to start
@@ -28,11 +28,13 @@ export function gameLibrary(api) {
       lib.active = { id, state: 'starting' }; tell();
       api.play(id).catch(() => { if (lib.active?.id === id) { lib.active = { id, state: 'failed' }; tell(); } });
     },
-    close: api ? api.onState(s => {
-      lib.active = s.state === 'closed' ? null : s; tell();
-      if (s.state === 'closed') lib.refresh();               // "last played" has changed
-    }) : () => {},
+    close() { clearTimeout(later); stop(); },
   };
+  const stop = api ? api.onState(s => {
+      lib.active = s.state === 'closed' ? null : s; tell();
+      if (s.state !== 'closed') return;                      // "last played" has changed; Steam may write it a little later
+      lib.refresh(); clearTimeout(later); later = setTimeout(lib.refresh, 5000);
+    }) : () => {};
   lib.refresh();
   return lib;
 }
