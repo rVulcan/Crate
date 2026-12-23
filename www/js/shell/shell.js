@@ -9,6 +9,13 @@ import { gameLibrary } from './games.js';
 import { esc } from './util.js';
 
 const CHUNK = 100;                       // rows added at a time to long lists
+// Button prompts for Select, Back and Menu: [shown, name read aloud].
+const shape = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const PROMPTS = {
+  keys: [['Enter'], ['Esc'], ['Q']],
+  xbox: [['A'], ['B'], ['Y']],
+  ps: [[shape('M5 5l14 14M19 5L5 19'), 'Cross'], [shape('M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z'), 'Circle'], [shape('M12 4l9 15.5H3z'), 'Triangle']],
+};
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 let shell = null;                        // everything that exists only while the shell is open
 
@@ -209,8 +216,10 @@ export function openShell(bridge) {
     $('.cs-song').innerHTML = track ? `<i class="${playing ? 'live' : ''}">♪</i> <b>${esc(track.title)}</b> · ${esc(track.artist)}${playing ? '' : ' · Paused'}` : '';
   }
   function hints() {
-    const k = device === 'pad' ? ['A', 'B', 'Y'] : ['Enter', 'Esc', 'Q'];
-    $('.cs-hints').innerHTML = ['Select', 'Back', 'Menu'].map((t, i) => `<span><kbd>${k[i]}</kbd>${t}</span>`).join('');
+    $('.cs-hints').innerHTML = ['Select', 'Back', 'Menu'].map((t, i) => {
+      const [show, name = show] = PROMPTS[device][i];
+      return `<span><kbd class="${device}" aria-label="${name}">${show}</kbd>${t}</span>`;
+    }).join('');
   }
   // Progress moves only while the quick menu is open, music is playing and the window can be seen.
   function tickers() {

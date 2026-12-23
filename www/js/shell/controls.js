@@ -1,10 +1,10 @@
 // Reads the controller and keyboard and sends actions to the shell. Timing rules live in input.js.
-import { stickDir, padActions, createRepeater } from './input.js';
+import { stickDir, padActions, padKind, createRepeater } from './input.js';
 
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'select', Escape: 'back', q: 'menu', Q: 'menu', PageUp: 'prevSection', PageDown: 'nextSection' };
 const FAST = 16, SLOW = 40, IDLE_AFTER = 10000;   // ms between controller checks: in use, and after 10 s without input
 
-// emit(action, device) with device 'pad' or 'keys'. Returns the function that stops everything.
+// emit(action, device) with device 'keys', 'ps' or 'xbox'. Returns the function that stops everything.
 export function startControls(emit) {
   const off = new AbortController(), on = (t, type, fn, o = {}) => t.addEventListener(type, fn, { ...o, signal: off.signal });
 
@@ -25,7 +25,8 @@ export function startControls(emit) {
   on(window, 'keyup', e => { const a = KEYS[e.key]; if (a && keys.delete(a)) keyTick(); }, { capture: true });
 
   /* ---- controller ---- */
-  const padRepeat = createRepeater(a => emit(a, 'pad')), sticks = new Map();
+  let kind = 'xbox';                                       // of the controller used last
+  const padRepeat = createRepeater(a => emit(a, kind)), sticks = new Map();
   let timer = 0, lastInput = 0;
   const pads = () => [...(navigator.getGamepads?.() || [])].filter(p => p?.connected);
   // Only while this window is in front, so a controller used in a game doesn't also move the shell.
@@ -38,7 +39,9 @@ export function startControls(emit) {
     for (const p of list) {
       const dir = stickDir(p.axes[0] || 0, p.axes[1] || 0, sticks.get(p.index) || null);
       sticks.set(p.index, dir);
-      for (const a of padActions(p, dir)) held.add(a);
+      const acts = padActions(p, dir);
+      if (acts.size) kind = padKind(p);
+      for (const a of acts) held.add(a);
     }
     if (held.size) lastInput = now;
     try { padRepeat.update(held, now); }

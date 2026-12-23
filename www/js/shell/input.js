@@ -22,6 +22,13 @@ export function padActions(pad, stick) {
   return out;
 }
 
+// Which button prompts to show: 'ps' or 'xbox'. In Xbox mode a PlayStation-style controller only says "Xbox 360 Controller",
+// so it gets Xbox prompts. 054c is Sony; the Raiju is Razer's PlayStation controller.
+export function padKind(pad) {
+  const id = pad.id || '';
+  return !/xbox|xinput/i.test(id) && /\b054c\b|playstation|dualsense|dualshock|raiju/i.test(id) ? 'ps' : 'xbox';
+}
+
 // Call update() with everything held right now. Each press is emitted once; directions then repeat.
 export function createRepeater(emit) {
   let due = new Map(), blocked = new Set(), blockNext = false;
