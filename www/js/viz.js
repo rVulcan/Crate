@@ -327,6 +327,7 @@ export const viz = {
       if (!canvas) {
         canvas = document.getElementById('bgViz'); g = canvas.getContext('2d');
         resize(); addEventListener('resize', () => { resize(); kick(); });
+        matchMedia('(prefers-color-scheme: light)').addEventListener('change', kick);   // the background colour changed
         // Chromium only lets an app start listening right after a click, so try again on the next click.
         addEventListener('pointerdown', () => { if (active && !covered && !analyser) listen(); }, { capture: true, passive: true });
       }

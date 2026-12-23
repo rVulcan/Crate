@@ -71,14 +71,15 @@ export function openShell(bridge) {
   async function draw(l, entering) {
     await l.screen.load();
     if (!shell || l !== page() && l !== quick) return;       // moved on while it loaded
-    if (l.screen.gone?.()) return ctx.back();
+    if (l.screen.gone?.()) { stack.pop(); page().sig = null; return draw(page(), true); }   // it was removed from the library
     const sig = l.screen.sig();
     if (sig !== l.sig) {
       l.sig = sig;
       const scroll = entering ? 0 : l.el.querySelector('.cs-scroll')?.scrollTop || 0;
+      const had = entering ? 0 : l.el.querySelector('[data-list]')?.childElementCount || 0, before = entering ? null : l.pos && { ...l.pos, key: l.places.at[l.pos.zone]?.key };
       l.el.innerHTML = l.screen.html();
       if (entering && !calm.matches) l.el.firstElementChild?.parentElement.animate([{ opacity: 0 }, { opacity: 1 }], 180);
-      for (const box of l.el.querySelectorAll('[data-list]')) fill(l, box.dataset.list, CHUNK);
+      for (const box of l.el.querySelectorAll('[data-list]')) fill(l, box.dataset.list, Math.max(CHUNK, had));
       const zones = zonesOf(l), { places } = l;
       let zone = zones.find(z => z.id === places.zone && z.count);
       let index = zone ? restore(zone.keys, places.at[zone.id]) : 0;
@@ -90,7 +91,9 @@ export function openShell(bridge) {
       l.pos = { zone: zone.id, index };
       fill(l, zone.id, index + CHUNK / 2);
       const box = l.el.querySelector('.cs-scroll'); if (box) box.scrollTop = scroll;
-      if (l === layer()) focusAt(l, l.pos, true);
+      // Same item as before: leave the scroll position alone, it may have been moved with the mouse.
+      const same = before && before.zone === zone.id && before.key === zone.keys[index];
+      if (l === layer()) focusAt(l, l.pos, true, same);
     }
     l.screen.patch?.(l.el);
     if (l !== quick) for (const b of root.querySelectorAll('[data-go]')) b.classList.toggle('sel', b.dataset.go === l.screen.section);
@@ -165,6 +168,16 @@ export function openShell(bridge) {
     s.l.screen.select(s.pos.zone, s.pos.index, { detail: e.detail, clientX: e.clientX, currentTarget: s.el });
   });
 
+  // The wheel moves Home's row sideways, and long lists grow as they are scrolled.
+  root.addEventListener('wheel', e => {
+    const row = e.target.closest?.('.cs-tiles');
+    if (row && Math.abs(e.deltaY) > Math.abs(e.deltaX)) row.scrollLeft += e.deltaY;
+  }, { passive: true });
+  root.addEventListener('scroll', e => {
+    const box = e.target, l = layer(), list = box.querySelector?.('[data-list]');
+    if (list && l?.el.contains(box) && box.scrollHeight - box.scrollTop - box.clientHeight < 2000) fill(l, list.dataset.list, list.childElementCount + 1);
+  }, { capture: true, passive: true });
+
   /* ---- background in the focused cover's colours ---- */
   const tints = new Map();
   let tintT = 0, wanted = null;
@@ -187,8 +200,8 @@ export function openShell(bridge) {
     clearTimeout(clockT); clockT = setTimeout(clock, 60000 - Date.now() % 60000 + 50);
   }
   function song() {
-    const { track, paused } = bridge.now();
-    $('.cs-song').innerHTML = track ? `<i class="${paused ? '' : 'live'}">♪</i> <b>${esc(track.title)}</b> · ${esc(track.artist)}${paused ? ' · Paused' : ''}` : '';
+    const { track, playing } = bridge.now();
+    $('.cs-song').innerHTML = track ? `<i class="${playing ? 'live' : ''}">♪</i> <b>${esc(track.title)}</b> · ${esc(track.artist)}${playing ? '' : ' · Paused'}` : '';
   }
   function hints() {
     const k = device === 'pad' ? ['A', 'B', 'Y'] : ['Enter', 'Esc', 'Q'];
@@ -197,7 +210,7 @@ export function openShell(bridge) {
   // Progress moves only while the quick menu is open, music is playing and the window can be seen.
   function tickers() {
     clearInterval(progT);
-    if (quick && !document.hidden && !bridge.now().paused) progT = setInterval(() => quick?.screen.patch(quick.el), 1000);
+    if (quick && !document.hidden && bridge.now().playing) progT = setInterval(() => quick?.screen.patch(quick.el), 1000);
   }
 
   /* ---- open, and what to put back afterwards ---- */

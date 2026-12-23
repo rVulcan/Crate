@@ -1196,8 +1196,9 @@ const canShell = !window.Capacitor && !window.__TAURI_INTERNALS__;
 let plCache = { v: -1, list: [] };
 const bridge = {
   now() {
+    // paused: the player this instant (it is briefly true between two songs). playing: what the interface shows.
     const st = curProvider?.state();
-    return { track: S.cur, index: S.index, shuffle: S.shuffle, volume: S.volume, paused: st ? st.paused : true, position: st?.position || 0, duration: st?.duration || 0 };
+    return { track: S.cur, index: S.index, shuffle: S.shuffle, volume: S.volume, paused: st ? st.paused : true, playing: lastPaused === false, position: st?.position || 0, duration: st?.duration || 0 };
   },
   queue: () => S.queue,
   playLog: () => hist.log,
@@ -1275,6 +1276,8 @@ function renderServices() {
   });
   $('#bgPick').onclick = () => $('#photoIn').click();
   $('#consoleMode')?.addEventListener('click', openConsole);
+  // Enter still held from "Leave console mode" must not open it again.
+  $('#consoleMode')?.addEventListener('keydown', e => { if (e.repeat) e.preventDefault(); });
   $$('#services [data-vstyle]').forEach(b => b.onclick = () => { viz.setStyle(b.dataset.vstyle); renderServices(); });
   $('#bgDim').oninput = e => background.setDim(e.target.value / 100);
   $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id).catch(e => toast(e.message)); });

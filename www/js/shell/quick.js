@@ -17,7 +17,7 @@ export function quickMenu(ctx) {
       // Shuffle picks the next song at random, so show the queue itself instead of promising an order.
       next = (now.shuffle ? all.filter(x => x.i !== now.index) : all.slice(now.index + 1)).slice(0, UP_NEXT);
     },
-    sig: () => JSON.stringify([now.track && keyOf(now.track), now.paused, now.shuffle, now.index, next.map(x => keyOf(x.t))]),
+    sig: () => JSON.stringify([now.track && keyOf(now.track), now.playing, now.shuffle, now.index, next.map(x => keyOf(x.t))]),
     zones: () => [
       { id: 'controls', keys: ['prev', 'play', 'next'], cols: 3, down: 'volume' },
       { id: 'volume', keys: ['volume'], cols: 1, up: 'controls', down: 'next' },
@@ -27,7 +27,7 @@ export function quickMenu(ctx) {
     first: { zone: 'controls', index: 1 },
     html: () => `<div class="cs-now">${cover(now.track?.art || now.track?.thumb)}<div><b>${esc(now.track?.title || 'Nothing playing')}</b><small>${esc(now.track?.artist || '')}</small></div></div>
       <div class="cs-prog"><i></i></div><div class="cs-times"><span></span><span></span></div>
-      <div class="cs-ctl"><button aria-label="Previous" ${at('controls', 0)}>${ICON.prev}</button><button class="big" aria-label="${now.paused ? 'Play' : 'Pause'}" ${at('controls', 1)}>${now.paused ? ICON.play : ICON.pause}</button><button aria-label="Next" ${at('controls', 2)}>${ICON.next}</button></div>
+      <div class="cs-ctl"><button aria-label="Previous" ${at('controls', 0)}>${ICON.prev}</button><button class="big" aria-label="${now.playing ? 'Pause' : 'Play'}" ${at('controls', 1)}>${now.playing ? ICON.pause : ICON.play}</button><button aria-label="Next" ${at('controls', 2)}>${ICON.next}</button></div>
       <button class="cs-vol" aria-label="Volume" ${at('volume', 0)}><span>Volume</span><span class="cs-prog"><i></i></span><span class="n"></span></button>
       <h2>${now.shuffle ? 'Queue (shuffled)' : 'Up next'}</h2>
       <div class="cs-scroll">${next.length ? next.map(({ t }, i) => `<button class="cs-row" ${at('next', i)}>${cover(t.thumb || t.art)}<span class="t"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></span></button>`).join('') : '<p class="cs-empty">Nothing after this.</p>'}</div>
@@ -52,7 +52,7 @@ export function quickMenu(ctx) {
       }
       if (z === 'volume' && e?.detail) {   // a mouse click on the bar
         const r = e.currentTarget.querySelector('.cs-prog').getBoundingClientRect();
-        bridge.setVolume(Math.round((e.clientX - r.left) / r.width * 100) / 100);
+        if (e.clientX >= r.left && e.clientX <= r.right) bridge.setVolume(Math.round((e.clientX - r.left) / r.width * 100) / 100);
       }
       if (z === 'next') bridge.playIndex(next[i].i);
       if (z === 'leave') ctx.close();

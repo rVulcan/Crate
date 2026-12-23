@@ -41,8 +41,8 @@ export function startControls(emit) {
       for (const a of padActions(p, dir)) held.add(a);
     }
     if (held.size) lastInput = now;
-    padRepeat.update(held, now);
-    if (!off.signal.aborted) timer = setTimeout(poll, now - lastInput < IDLE_AFTER ? FAST : SLOW);
+    try { padRepeat.update(held, now); }
+    finally { if (!off.signal.aborted) timer = setTimeout(poll, now - lastInput < IDLE_AFTER ? FAST : SLOW); }   // an error in a screen must not switch the controller off
   }
   // Anything already held (the button that opened the shell, or one pressed elsewhere) is ignored until let go.
   const wake = () => { if (timer || off.signal.aborted) return; padRepeat.block(); lastInput = performance.now(); poll(); };
