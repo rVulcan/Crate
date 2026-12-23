@@ -3,18 +3,20 @@
 // animation, never recorded or sent anywhere). Spotify's protected audio can't be listened to elsewhere, so on
 // Android and the web it follows a gentle made-up beat while a song plays.
 // Styles: glow, rings, bars, horizon, orb, nebula.
+// It draws at most 30 times a second, and stops after a short fade when the music pauses.
+import { frameDue, frameMark, fadeLevel } from './viz-timing.js';
 const root = document.documentElement;
 const KEY = 'crate.viz';
 export const STYLES = [['glow', 'Glow'], ['rings', 'Rings'], ['bars', 'Bars'], ['horizon', 'Horizon'], ['orb', 'Orb'], ['nebula', 'Nebula']];
 const demo = new URLSearchParams(location.search).get('vizdemo');   // preview helper: ?vizdemo=<style>
 let style = demo || (() => { try { return localStorage.getItem(KEY) || 'glow'; } catch { return 'glow'; } })();
-let canvas = null, g = null, active = false, raf = 0, playing = !!demo;
+let canvas = null, g = null, active = false, raf = 0, covered = false;
+let pausedAt = demo ? null : -Infinity;   // null while music plays, otherwise when it paused
 let analyser = null, stream = null, actx = null, asking = false;
 const data = new Uint8Array(512);
 let cols = [[90, 96, 120], [70, 74, 92], [110, 100, 92]], bg = [18, 18, 20], colAt = 0, lastStyle = '';
 const sparks = [];
-const t0 = performance.now();
-let lastFrame = 0;
+let clock = 0, lastFrame = 0, mark = 0;   // clock: animation time, which stands still while stopped
 
 export const canHear = () => !!window.crateWin?.loopback;
 
@@ -55,6 +57,7 @@ async function listen() {
     analyser = actx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.75;
     src.connect(analyser);                                    // not connected to the speakers: no echo
     track.addEventListener('ended', release);
+    if (pausedAt != null || covered) actx.suspend();
   } catch (e) {
     console.warn('Visualizer can\'t listen to this PC\'s audio:', e);
     release();
@@ -69,13 +72,13 @@ function release() {
 // Fill `data` with the current spectrum (real, or a made-up one that follows a steady beat).
 function spectrum(t) {
   if (analyser) { analyser.getByteFrequencyData(data); return; }
-  const p = playing ? 1 : 0.25, beat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 1.9)), 6);
+  const beat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 1.9)), 6);
   for (let i = 0; i < 200; i++) {
     const shape = Math.exp(-i / 55) * 0.85 + 0.08;
     const wob = 0.5 + 0.5 * Math.sin(t * 1.4 + i * 0.09) * Math.sin(t * 0.6 - i * 0.045);
     const snare = Math.pow(Math.max(0, Math.sin(t * Math.PI * 0.95 + 1.2)), 10), hat = Math.pow(Math.max(0, Math.sin(t * Math.PI * 3.8)), 4);
     const kick = i < 6 ? beat * 0.7 : i < 20 ? beat * 0.15 : i < 60 ? snare * 0.35 : hat * 0.22;
-    data[i] = Math.min(255, 255 * p * (shape * (0.45 + 0.4 * wob) + kick));
+    data[i] = Math.min(255, 255 * (shape * (0.45 + 0.4 * wob) + kick));
   }
 }
 const avg = (a, z) => { let s = 0; for (let i = a; i < z; i++) s += data[i]; return s / ((z - a) * 255); };
@@ -275,12 +278,26 @@ function roundRect(x, y, w, h, r) {
   g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.arcTo(x, y, x + r, y, r); g.closePath();
 }
 
+// Ask for a frame. While paused this draws one still picture and stops again (see frame).
+function kick() { if (active && !covered && !raf) raf = requestAnimationFrame(frame); }
+function halt() { cancelAnimationFrame(raf); raf = 0; }
 function frame(now) {
-  raf = requestAnimationFrame(frame);
-  if (document.hidden || !g) return;
-  if (now - colAt > 250) { colAt = now; readColors(); }
-  const t = (now - t0) / 1000, dt = Math.min(64, Math.max(1, now - (lastFrame || now))); lastFrame = now;
-  spectrum(t);
+  raf = 0;
+  if (!active || covered || !g) return;
+  if (document.hidden || !frameDue(now, mark)) return kick();
+  mark = frameMark(now, mark);
+  const level = fadeLevel(now, pausedAt), dt = Math.min(64, Math.max(1, now - lastFrame)); lastFrame = now;
+  if (now - colAt > 250 || !level) { colAt = now; readColors(); }
+  // Nebula is made of trails, so a still picture needs a few passes to build them up.
+  const passes = !level && style === 'nebula' && lastStyle !== 'nebula' ? 40 : 1;
+  for (let i = 0; i < passes; i++) paint(level, dt);
+  if (level) kick(); else actx?.suspend();
+}
+function paint(level, dt) {
+  clock += dt;
+  const t = clock / 1000;
+  if (level) spectrum(t); else { data.fill(0); bandLvl.fill(0); sparks.length = 0; }
+  if (level < 1) for (let i = 0; i < data.length; i++) data[i] *= level;
   (draw[style] || draw.glow)(t, canvas.width, canvas.height, Math.min(canvas.width, canvas.height), bandLevels(dt), dt);
   lastStyle = style;
 }
@@ -289,21 +306,34 @@ export const viz = {
   canHear,
   get style() { return style; },
   get hearing() { return !!analyser; },
-  setStyle(s) { if (!draw[s]) return; style = s; sparks.length = 0; try { localStorage.setItem(KEY, s); } catch {} },
-  setPlaying(p) { if (!demo) playing = !!p; },
+  setStyle(s) { if (!draw[s]) return; style = s; sparks.length = 0; try { localStorage.setItem(KEY, s); } catch {} kick(); },
+  setPlaying(p) {
+    if (demo) return;
+    if (p) { pausedAt = null; if (!covered) actx?.resume(); }
+    else if (pausedAt == null) pausedAt = performance.now();
+    kick();
+  },
+  // Something opaque is in front (console mode): stop drawing, but keep the permission to listen.
+  setCovered(on) {
+    covered = !!on;
+    if (covered) { halt(); actx?.suspend(); return; }
+    if (pausedAt == null) actx?.resume();
+    kick();
+  },
   // Turn on/off with the background mode. Listening needs a click first (browser rule), see listen().
   setActive(on) {
     active = !!on;
     if (active) {
       if (!canvas) {
         canvas = document.getElementById('bgViz'); g = canvas.getContext('2d');
-        resize(); addEventListener('resize', resize);
+        resize(); addEventListener('resize', () => { resize(); kick(); });
+        matchMedia('(prefers-color-scheme: light)').addEventListener('change', kick);   // the background colour changed
         // Chromium only lets an app start listening right after a click, so try again on the next click.
-        addEventListener('pointerdown', () => { if (active && !analyser) listen(); }, { capture: true, passive: true });
+        addEventListener('pointerdown', () => { if (active && !covered && !analyser) listen(); }, { capture: true, passive: true });
       }
-      if (!raf) raf = requestAnimationFrame(frame);
+      kick();
     } else {
-      cancelAnimationFrame(raf); raf = 0; release();
+      halt(); release();
     }
   },
   listen,

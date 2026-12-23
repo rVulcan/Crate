@@ -31,6 +31,7 @@ if (top) {
       min: () => ipcRenderer.send('crate:win', 'min'),
       max: () => ipcRenderer.send('crate:win', 'max'),
       close: () => ipcRenderer.send('crate:win', 'close'),
+      full: on => ipcRenderer.send('crate:win', on ? 'full' : 'unfull'),
       loopback: process.platform === 'win32',
     });
   } catch (e) { console.warn('Crate window controls unavailable', e); }

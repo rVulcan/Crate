@@ -46,6 +46,14 @@ const S = {
 };
 // Crate's own listening history (this device only; see history.js).
 const hist = createHistory(store);
+// Tells console mode that the song, queue, volume or library changed (at most once per task).
+const watchers = new Set();
+let telling = false;
+function emitChange() {
+  if (telling || !watchers.size) return;
+  telling = true;
+  queueMicrotask(() => { telling = false; watchers.forEach(fn => fn()); });
+}
 let version = 0;   // bumps whenever library data changes (cache key for derived albums)
 // Library cleanup (merged duplicates, fixed tags on your files). See js/cleanup/.
 const cleanup = createCleanup({ load: () => store.get('crate.cleanup', null), save: s => store.set('crate.cleanup', s) });
@@ -54,11 +62,11 @@ let cleanT = 0, cleaning = false, cleanedSig = '';   // cleanup runner state (se
 let likedKeys = new Set(S.liked.map(key));
 let likedCanon = new Set(S.liked.map(canon));
 const relike = () => { likedCanon = new Set(S.liked.map(canon)); };
-const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); relike(); store.set('crate.liked', S.liked); version++; scheduleCleanup(); };
-const savePl = () => { store.set('crate.playlists', S.playlists); version++; scheduleCleanup(); };
-const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; scheduleCleanup(); };
-const saveHidden = () => { store.set('crate.hidden', S.hidden); version++; };
-const saveQ = () => store.set('crate.queue', S.queue.filter(t => t.provider !== 'local'));
+const saveLiked = () => { likedKeys = new Set(S.liked.map(key)); relike(); store.set('crate.liked', S.liked); version++; scheduleCleanup(); emitChange(); };
+const savePl = () => { store.set('crate.playlists', S.playlists); version++; scheduleCleanup(); emitChange(); };
+const saveSaved = () => { store.set('crate.savedAlbums', S.saved); version++; scheduleCleanup(); emitChange(); };
+const saveHidden = () => { store.set('crate.hidden', S.hidden); version++; emitChange(); };
+const saveQ = () => { store.set('crate.queue', S.queue.filter(t => t.provider !== 'local')); emitChange(); };
 const isLiked = t => likedCanon.has(canon(t));
 
 function toast(msg, undo) {
@@ -176,10 +184,8 @@ const histSongs = () => { const v = `${histV}|${version}`; return songsCache.v =
 const songIdx = () => idxCache.v === `${histV}|${version}` ? idxCache.idx : (idxCache = { v: `${histV}|${version}`, idx: albumIndex(histSongs()) }).idx;
 const progressOf = c => albumProgress({ id: c.id, tracks: c.allTracks, count: c.count }, histSongs(), songIdx());
 const progressText = p => p && p.played ? `${p.played} of ${p.total} played` : '';
-function shownAlbums() {
-  const all = allAlbums();
-  return S.albumsMode === 'listened' ? listenedAlbums(all.map(c => ({ ...c, tracks: c.allTracks, real: c })), histSongs(), songIdx()).map(x => x.real) : all;
-}
+const heardAlbums = () => listenedAlbums(allAlbums().map(c => ({ ...c, tracks: c.allTracks, real: c })), histSongs(), songIdx()).map(x => x.real);
+const shownAlbums = () => S.albumsMode === 'listened' ? heardAlbums() : allAlbums();
 const collections = kind => kind === 'albums' ? shownAlbums() : allPlaylists();
 const findColl = (kind, id) => collections(kind).find(c => c.id === id);
 
@@ -900,7 +906,7 @@ function endPlay(ended = false) {
   try { localStorage.removeItem(OPEN_KEY); } catch {}
   if (!p) return;
   const r = hist.record(p);
-  if (r?.counted) histV++;
+  if (r?.counted) { histV++; emitChange(); }
   if (r?.counted && S.view === 'albums' && p.track.albumId) refreshLibrary();
 }
 {
@@ -980,7 +986,8 @@ $('#repeat').onclick = () => {
 };
 $('#clearQ').onclick = () => { S.queue = S.cur ? [S.cur] : []; S.index = S.cur ? 0 : -1; saveQ(); renderQueue(); };
 $('#vol').value = S.volume * 100;
-$('#vol').oninput = e => { S.volume = e.target.value / 100; store.set('crate.volume', S.volume); curProvider?.setVolume?.(S.volume); };
+function setVolume(v) { S.volume = v; store.set('crate.volume', S.volume); curProvider?.setVolume?.(S.volume); emitChange(); }
+$('#vol').oninput = e => setVolume(e.target.value / 100);
 let seeking = false;
 for (const id of ['#seek', '#bigSeek']) {
   $(id).oninput = () => { seeking = true; };
@@ -990,6 +997,7 @@ let lastPaused = null;
 function setPlayIcon(paused) {
   if (paused === lastPaused) return; lastPaused = paused;
   viz.setPlaying(!paused);
+  emitChange();
   $$('.playIco').forEach(s => s.innerHTML = paused ? '<path d="M7 4l13 8-13 8z"/>' : '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>');
   $$('[data-ctl=play]').forEach(b => b.setAttribute('aria-label', paused ? 'Play' : 'Pause'));
 }
@@ -1116,7 +1124,7 @@ const fileIO = {
 const libraryTracks = () => [...S.liked, ...S.playlists.flatMap(p => p.tracks || []), ...S.saved.flatMap(a => a.tracks || []), ...local.all()];
 const cleanSig = () => `${version}|${local.all().filter(t => t.scanned).length}`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-function afterCleanupChange() { version++; relike(); refreshLibrary(); markCurrent(); if (S.view === 'services') renderServices(); if (S.lastQ === 'your files') showLocal(true); }
+function afterCleanupChange() { version++; emitChange(); relike(); refreshLibrary(); markCurrent(); if (S.view === 'services') renderServices(); if (S.lastQ === 'your files') showLocal(true); }
 async function runCleanup() {
   if (cleaning) return scheduleCleanup();
   if (cleanSig() === cleanedSig) return;
@@ -1181,6 +1189,50 @@ function bindCleanup() {
   });
 }
 
+/* ================= console mode (Crate Shell, js/shell/) =================
+   A full-screen interface for a controller. It gets this bridge and nothing else, so it always uses the same
+   player and queue as the rest of Crate. Its code and styles load the first time it is opened. */
+const canShell = !window.Capacitor && !window.__TAURI_INTERNALS__;
+let plCache = { v: -1, list: [] };
+const bridge = {
+  now() {
+    // paused: the player this instant (it is briefly true between two songs). playing: what the interface shows.
+    const st = curProvider?.state();
+    return { track: S.cur, index: S.index, shuffle: S.shuffle, volume: S.volume, paused: st ? st.paused : true, playing: lastPaused === false, position: st?.position || 0, duration: st?.duration || 0 };
+  },
+  queue: () => S.queue,
+  playLog: () => hist.log,
+  albums: allAlbums,
+  recentAlbums: heardAlbums,
+  playlists: () => (plCache.v === version ? plCache : (plCache = { v: version, list: allPlaylists() })).list,
+  playList, playIndex, toggle: togglePlay, next: () => next(), prev,
+  setVolume(v) { setVolume(Math.max(0, Math.min(1, v))); $('#vol').value = S.volume * 100; },
+  colors: url => background.colorsOf(url),
+  onChange(fn) { watchers.add(fn); return () => watchers.delete(fn); },
+  onClose() {
+    viz.setCovered(false);
+    if (window.crateWin?.full) window.crateWin.full(false);
+    else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    $('#consoleMode')?.focus();
+  },
+};
+let shellCss = null;
+async function openConsole() {
+  if (window.crateWin?.full) window.crateWin.full(true);
+  // In a browser: allowed only right after a click, so ?shell=1 may stay windowed. Escape is asked for as the Back key.
+  else document.documentElement.requestFullscreen?.().then(() => navigator.keyboard?.lock?.(['Escape'])).catch(() => {});
+  try {
+    shellCss ??= new Promise((ok, no) => {
+      const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'js/shell/shell.css', onload: ok, onerror: () => no(new Error('its styles did not load')) });
+      document.head.append(l);
+    });
+    const [{ openShell }] = await Promise.all([import('./shell/shell.js'), shellCss]);
+    closeMenu(); [...$$('dialog')].forEach(d => d.open && d.close());
+    viz.setCovered(true);
+    openShell(bridge);
+  } catch (e) { shellCss = null; bridge.onClose(); toast(`Couldn't open console mode: ${e.message}`); }
+}
+
 /* ================= settings ================= */
 function renderServices() {
   const st = on => `<span class="status ${on ? 'ok' : ''}">${on ? 'Connected' : 'Not connected'}</span>`;
@@ -1189,11 +1241,13 @@ function renderServices() {
   const h = { ...S.hidden, albums: S.hidden.albums.filter(k => savedIds.has(k)) }, removedCount = h.playlists.length + h.albums.length + h.likes.length + Object.values(h.tracks).reduce((a, b) => a + b.length, 0);
   const modes = [['scene', 'Mountains'], ['colors', 'Album colors'], ['visual', 'Visualizer'], ['photo', 'Your photo'], ['off', 'Plain']];
   $('#services').innerHTML = `
-  <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
+  <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing, and rests while Crate is paused.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
     <div class="seg">${modes.map(([m, l]) => `<button data-bg="${m}" class="${background.mode === m ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${background.mode === 'visual' ? `<label>Visualizer style</label><div class="seg">${STYLES.map(([v, l]) => `<button data-vstyle="${v}" class="${viz.style === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
     <label for="bgDim">Dim the background</label><input type="range" id="bgDim" min="0" max="85" value="${Math.round(background.dim * 100)}"></div>
+  ${canShell ? `<div class="set"><h3>Console mode</h3><p>A full-screen home for the couch, made for a controller. A keyboard and mouse work too. Your music keeps playing.</p>
+    <button class="btn" id="consoleMode">Open console mode</button></div>` : ''}
   <div class="set"><h3>${dot('spotify')}Spotify</h3>${st(spotify.ready())}<p>${spotify.blurb}</p>
     ${window.Capacitor?.isNativePlatform?.() ? `<p>One-time Spotify setup for Android: in your Spotify developer app → Settings → Edit, tick <b>Android</b> and add package <code>app.crate.player</code> with SHA1 fingerprint <code>${ANDROID_SHA1}</code>, then Save and restart Crate.</p>${localStorage.getItem('crate.spotify.remoteErr') ? `<p>Last direct-connection error from the Spotify app: <code>${esc(localStorage.getItem('crate.spotify.remoteErr'))}</code></p>` : ''}<button class="btn alt" id="spTest">Test connection to the Spotify app</button><pre id="spTestOut" class="testout" hidden></pre>` : ''}
     ${spotify.ready() && spotify.needsRemoteScope() ? `<p><b>One more step:</b> Crate needs Spotify's permission to control the Spotify app on this phone. Tap <b>Disconnect</b>, then <b>Connect Spotify</b> and sign in again.</p>` : ''}${spotify.ready() ? `<p>Your playlists and Liked Songs sync into Crate. Last synced ${ago(store.get('crate.spotify.lastSync', 0))}.</p>
@@ -1221,6 +1275,9 @@ function renderServices() {
     background.setMode(b.dataset.bg); if (b.dataset.bg === 'visual') viz.listen(); renderServices();
   });
   $('#bgPick').onclick = () => $('#photoIn').click();
+  $('#consoleMode')?.addEventListener('click', openConsole);
+  // Enter still held from "Leave console mode" must not open it again.
+  $('#consoleMode')?.addEventListener('keydown', e => { if (e.repeat) e.preventDefault(); });
   $$('#services [data-vstyle]').forEach(b => b.onclick = () => { viz.setStyle(b.dataset.vstyle); renderServices(); });
   $('#bgDim').oninput = e => background.setDim(e.target.value / 100);
   $('#spIn')?.addEventListener('click', () => { const id = $('#spId').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) return toast('That doesn\'t look like a Spotify Client ID'); spotify.login(id).catch(e => toast(e.message)); });
@@ -1320,4 +1377,5 @@ function applyCover() {
 }
 coverMQ.addEventListener('change', applyCover);
 applyCover();
+if (canShell && new URLSearchParams(location.search).get('shell') === '1') openConsole();
 if ('serviceWorker' in navigator && isSecureContext && location.protocol.startsWith('http') && location.hostname !== '127.0.0.1' && !window.__TAURI_INTERNALS__ && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});

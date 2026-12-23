@@ -41,13 +41,17 @@ function palette(img) {
 }
 
 const NEUTRAL = [{ h: 225, s: 0.12, l: 0.32 }, { h: 260, s: 0.1, l: 0.3 }, { h: 30, s: 0.1, l: 0.34 }];
+const mute = x => Math.min(x.s, 0.42);
+const glow = ([a, b, c]) => [
+  hsl(a, mute(a), Math.min(Math.max(a.l, 0.32), 0.58)),
+  hsl(b, mute(b), Math.min(Math.max(b.l, 0.3), 0.55)),
+  hsl(c, mute(c), Math.min(Math.max(c.l, 0.3), 0.55)),
+];
 function applyColors(p) {
-  const [a, b, c] = p, mute = x => Math.min(x.s, 0.42);
+  const [a, b, c] = p, [c1, c2, c3] = glow(p);
   const vars = {
     // glow mode
-    '--c1': hsl(a, mute(a), Math.min(Math.max(a.l, 0.32), 0.58)),
-    '--c2': hsl(b, mute(b), Math.min(Math.max(b.l, 0.3), 0.55)),
-    '--c3': hsl(c, mute(c), Math.min(Math.max(c.l, 0.3), 0.55)),
+    '--c1': c1, '--c2': c2, '--c3': c3,
     // mountain scene: sky from the main colour, ridges stepping darker toward the front
     '--sky1': hsl(a, mute(a) * 0.8, 0.2), '--sky2': hsl(b, mute(b) * 0.9, 0.46), '--sun': hsl(c, mute(c) + 0.1, 0.72),
     '--m1': hsl(b, mute(b) * 0.7, 0.4), '--m2': hsl(a, mute(a) * 0.75, 0.3),
@@ -134,4 +138,11 @@ export const background = {
     img.onload = () => { try { applyColors(palette(img)); } catch { /* host blocks pixel reads: keep current colours */ } };
     img.src = url;
   },
+  // A cover's three glow colours, without changing the page (console mode). Null when they can't be read.
+  colorsOf: url => new Promise(done => {
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => { try { done(glow(palette(img))); } catch { done(null); } };
+    img.onerror = () => done(null);
+    img.src = url;
+  }),
 };
