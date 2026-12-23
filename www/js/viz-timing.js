@@ -1,0 +1,9 @@
+// When the visualizer draws. Pure logic (no DOM), so it can be unit-tested.
+export const MAX_FPS = 30;
+export const FADE_MS = 800;   // how long it takes to settle after the music pauses
+
+// 2 ms of slack, so a 60 Hz screen draws exactly every second frame.
+export const frameDue = (now, last) => now - last >= 1000 / MAX_FPS - 2;
+
+// 1 while music plays (pausedAt = null), then down to 0. At 0 the visualizer stops drawing.
+export const fadeLevel = (now, pausedAt) => pausedAt == null ? 1 : Math.max(0, Math.min(1, 1 - (now - pausedAt) / FADE_MS));

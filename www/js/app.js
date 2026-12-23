@@ -1189,7 +1189,7 @@ function renderServices() {
   const h = { ...S.hidden, albums: S.hidden.albums.filter(k => savedIds.has(k)) }, removedCount = h.playlists.length + h.albums.length + h.likes.length + Object.values(h.tracks).reduce((a, b) => a + b.length, 0);
   const modes = [['scene', 'Mountains'], ['colors', 'Album colors'], ['visual', 'Visualizer'], ['photo', 'Your photo'], ['off', 'Plain']];
   $('#services').innerHTML = `
-  <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
+  <div class="set"><h3>Background</h3><p>Mountains, Album colors and Visualizer take their colors from the song that's playing. ${viz.canHear() ? 'Visualizer moves with whatever this PC is playing, and rests while Crate is paused.' : 'On this device Visualizer can\'t hear Spotify, so it pulses gently while music plays.'}</p>
     <div class="seg">${modes.map(([m, l]) => `<button data-bg="${m}" class="${background.mode === m ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${background.mode === 'visual' ? `<label>Visualizer style</label><div class="seg">${STYLES.map(([v, l]) => `<button data-vstyle="${v}" class="${viz.style === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
     <div class="row2"><button class="btn alt" id="bgPick">Choose a photo…</button></div>
