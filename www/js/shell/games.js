@@ -11,7 +11,7 @@ export function gameLibrary(api) {
   let reading = null, again = false, later = 0;
   const lib = {
     status: api ? 'loading' : 'noapp',   // loading, ready, nosteam, error, noapp
-    games: [], active: null,             // active: { id, state }: starting, running, updating, updated or failed
+    games: [], active: null,             // active: { id, state }: starting, running, updating, opening, updated or failed
     onChange(fn) { told.add(fn); return () => told.delete(fn); },
     refresh() {
       if (!api) return;
@@ -45,7 +45,8 @@ const busy = (active, id) => active?.id === id && active.state !== 'failed' && a
 export function playState(game, active) {
   if (busy(active, game.id)) return {
     running: { text: 'Running', note: '' },
-    updating: { text: 'Updating…', note: 'Steam is updating the game. You can keep using Crate.' },
+    updating: { text: 'Updating…', note: 'Steam is updating the game, and may open it when the update is done.' },
+    opening: { text: 'Starting…', note: 'Update finished. Steam may ask for permission before the game opens.' },
   }[active.state] || { text: 'Starting…', note: 'Steam is starting the game.' };
   const mine = active?.id === game.id && active.state;
   if (mine === 'updated') return { text: 'Play', note: 'Update finished. Ready to play.' };

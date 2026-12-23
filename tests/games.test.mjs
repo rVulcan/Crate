@@ -144,7 +144,7 @@ test('games: a slow start is still noticed after giving up, and Play works meanw
   await u.tick(121000); await u.tick(16 * 60000); assert.equal(u.timer, null);            // not for ever
 });
 const flags = (t, id, name, f) => { t.low[`${LIB}\\appmanifest_${id}.acf`.toLowerCase()][1] = manifest(id, name, f); };
-test('update: asks Steam, takes the screen back, says when it is ready, never starts the game', async () => {
+test('update: asks Steam once, takes the screen back, and offers Play if Steam does not open the game', async () => {
   const t = setup(); await t.games.list(); await t.games.play('10');
   assert.deepEqual(t.opened, ['steam://rungameid/10']); assert.deepEqual(t.states(), ['10 updating']);
   t.reg.Updating = 1; flags(t, 10, 'CS', 1030); for (let i = 0; i < 30; i++) await t.tick();
@@ -152,13 +152,33 @@ test('update: asks Steam, takes the screen back, says when it is ready, never st
   t.reg.Updating = 0; await t.tick();                         // a pause between two parts of the update
   assert.deepEqual(t.states(), ['10 updating']);
   t.reg.Updating = 1; await t.tick(); t.reg.Updating = 0; flags(t, 10, 'CS', 4); await t.tick();
-  assert.deepEqual(t.states(), ['10 updating', '10 updated']); assert.equal(t.timer, null);
+  assert.deepEqual(t.states(), ['10 updating', '10 opening']);
+  for (let i = 0; i < 14; i++) await t.tick(); assert.equal(t.states().at(-1), '10 opening');
+  await t.games.play('10'); assert.equal(t.opened.length, 1);   // Steam may still be opening it
+  await t.tick(); await t.tick(); assert.deepEqual(t.states(), ['10 updating', '10 opening', '10 updated']);
   assert.equal(t.front, 3); assert.equal(t.opened.length, 1);
   await t.games.play('10'); assert.equal(t.states().at(-1), '10 starting');
 });
 test('update: over before the first look still brings Crate back', async () => {
   const t = setup(); await t.games.list(); await t.games.play('10'); flags(t, 10, 'CS', 4); await t.tick();
-  assert.equal(t.states().at(-1), '10 updated'); assert.equal(t.forced, 1);
+  assert.equal(t.states().at(-1), '10 opening'); assert.equal(t.forced, 1);
+});
+// What The Division 2 did: a short update, a permission prompt, and then Steam opened the game by itself.
+const updated = async () => { const t = setup(); await t.games.list(); await t.games.play('10'); flags(t, 10, 'CS', 4); await t.tick(); return t; };
+test('update: Steam opens the game itself, and Crate comes back when it closes', async () => {
+  const t = await updated(); for (let i = 0; i < 4; i++) await t.tick();
+  t.reg.Running = 1; await t.tick(); await t.games.play('10');
+  t.reg.Running = 0; for (let i = 0; i < 3; i++) await t.tick();
+  assert.deepEqual(t.states(), ['10 updating', '10 opening', '10 running', '10 closed']);
+  assert.equal(t.opened.length, 1); assert.equal(t.front, 2); assert.equal(t.timer, null);
+});
+test('update: Steam opens the game after Crate already offers Play', async () => {
+  const t = await updated(); await t.tick(31000); assert.equal(t.states().at(-1), '10 updated');
+  await t.tick(200000); assert.equal(t.states().at(-1), '10 updated');                     // not "failed"
+  t.reg.Running = 1; await t.games.play('10');                                             // before the next look
+  assert.equal(t.opened.length, 1); assert.equal(t.states().at(-1), '10 running');
+  t.reg.Running = 0; for (let i = 0; i < 3; i++) await t.tick(); assert.equal(t.states().at(-1), '10 closed');
+  const u = await updated(); await u.tick(31000); await u.tick(16 * 60000); assert.equal(u.timer, null);   // not for ever
 });
 test('update: Crate did not know the game needed one', async () => {
   const t = setup(); await t.games.list(); flags(t, 570, 'Dota 2', 1030); await t.games.play('570');
@@ -314,7 +334,9 @@ test('play: Update, Updating, then Play', async () => {
   assert.equal(st().text, 'Update'); assert.match(st().note, /update/i);
   l.play('1'); assert.equal(st().text, 'Updating…'); l.play('1'); assert.deepEqual(a.played, ['1']);
   a.hear({ id: '1', state: 'failed' }); assert.equal(st().text, 'Update'); assert.match(st().note, /update didn't start/);
-  l.play('1'); const before = a.listed; a.hear({ id: '1', state: 'updated' });
+  l.play('1'); a.hear({ id: '1', state: 'opening' }); assert.equal(st().text, 'Starting…'); assert.match(st().note, /Update finished/);
+  l.play('1'); assert.equal(a.played.length, 2);
+  await settle(); const before = a.listed; a.hear({ id: '1', state: 'updated' });
   assert.equal(st().text, 'Play'); assert.match(st().note, /Ready to play/); assert.equal(a.listed, before + 1);
   l.play('1'); assert.equal(st().text, 'Starting…');
   l.close();
