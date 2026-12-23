@@ -1,7 +1,7 @@
 // Unit tests for Crate Shell (console mode) and the visualizer's timing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameDue, fadeLevel } from '../www/js/viz-timing.js';
+import { frameDue, frameMark, fadeLevel } from '../www/js/viz-timing.js';
 import { move, restore } from '../www/js/shell/focus.js';
 import { stickDir, padActions, createRepeater } from '../www/js/shell/input.js';
 import { resumeIndex, homeSources } from '../www/js/shell/sources.js';
@@ -12,12 +12,13 @@ test('visualizer: capped at 30 fps', () => {
   assert.equal(frameDue(33.3, 0), true);
 });
 test('visualizer: never more than 30 frames in a second, on any screen', () => {
-  for (const hz of [60, 75, 120, 144, 165, 240]) {
+  for (const hz of [60, 75, 120, 144, 165, 240, 500]) {
     let last = 0, n = 0;
-    for (let i = 1; i <= hz; i++) { const now = i * 1000 / hz; if (frameDue(now, last)) { n++; last = now; } }
-    assert.ok(n <= 30 && n >= 24, `${hz} Hz drew ${n}`);
+    for (let i = 1; i <= hz * 10; i++) { const now = i * 1000 / hz; if (frameDue(now, last)) { n++; last = frameMark(now, last); } }
+    assert.ok(n <= 301 && n >= 290, `${hz} Hz drew ${n / 10} a second`);
   }
 });
+test('visualizer: no catch-up burst after a long stop', () => { assert.equal(frameMark(9000, 0), 9000); });
 test('visualizer: fades out, then stops', () => {
   assert.equal(fadeLevel(1000, null), 1);
   assert.equal(fadeLevel(1400, 1000), 0.5);

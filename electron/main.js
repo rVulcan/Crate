@@ -71,6 +71,8 @@ ipcMain.on('crate:win', (e, action) => {
   if (action === 'min') w.minimize();
   if (action === 'max') w.isMaximized() ? w.unmaximize() : w.maximize();
   if (action === 'close') w.close();
+  if (action === 'full') w.setFullScreen(true);        // console mode
+  if (action === 'unfull') w.setFullScreen(false);
 });
 
 // Your own music files ("This device"). Files are chosen in Windows' file dialog; Crate remembers those paths
