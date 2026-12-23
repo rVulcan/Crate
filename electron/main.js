@@ -8,7 +8,8 @@ const fs = require('fs');
 const path = require('path');
 
 const WWW = path.join(__dirname, '..', 'www');
-const PORTS = [43117, 43118, 43119];
+// Crate Test: its own addresses. On 43117 it would push the installed Crate to another address, where its library looks empty.
+const PORTS = [43127, 43128, 43129];
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
@@ -20,7 +21,7 @@ const TYPES = {
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Drop the "Electron/x" and "Crate/x" parts so Spotify sees a normal Chrome browser.
-app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/i, '').replace(/ crate\/\S+/i, '');
+app.userAgentFallback = app.userAgentFallback.replace(/ Electron\/\S+/i, '').replace(/ crate ?test\/\S+/i, '');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 let win = null;
@@ -51,7 +52,7 @@ function startServer() {
 function createWindow(port) {
   win = new BrowserWindow({
     width: 1280, height: 840, minWidth: 820, minHeight: 600,
-    backgroundColor: '#121214', autoHideMenuBar: true, title: 'Crate',
+    backgroundColor: '#121214', autoHideMenuBar: true, title: 'Crate Test',
     frame: false,   // no title bar: Crate's own top bar is the drag area and has the window buttons
     icon: path.join(WWW, 'icons', 'icon-512.png'),
     // preload runs in Spotify's player frame too (nodeIntegrationInSubFrames only means "run preload in sub-frames" here; Node stays off)

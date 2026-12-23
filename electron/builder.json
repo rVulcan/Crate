@@ -1,6 +1,10 @@
 {
-  "appId": "app.crate.player",
-  "productName": "Crate",
+  "appId": "app.crate.player.test",
+  "productName": "Crate Test",
+  "extraMetadata": {
+    "name": "test-crate",
+    "productName": "Crate Test"
+  },
   "copyright": "Crate",
   "directories": {
     "output": "../dist-electron"
@@ -32,7 +36,7 @@
     "oneClick": true,
     "perMachine": false,
     "artifactName": "Crate-Windows-Setup.exe",
-    "shortcutName": "Crate"
+    "shortcutName": "Crate Test"
   },
   "publish": [
     {
